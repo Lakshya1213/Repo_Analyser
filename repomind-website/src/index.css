@@ -1,0 +1,99 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #030508;
+  --surface: #070b14;
+  --accent: #06b6d4;
+  --accent-bright: #22d3ee;
+  --teal: #10b981;
+  --violet: #8b5cf6;
+  --text: #f8fafc;
+  --text-dim: rgba(226, 232, 240, 0.62);
+}
+
+html {
+  scroll-behavior: auto;
+  background-color: var(--bg);
+}
+
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+}
+
+/* Atmospheric Cyber-Obsidian workspace canvas */
+.ws-ambient-bg {
+  background-color: #030508;
+  background-image:
+    radial-gradient(ellipse 65% 45% at 15% 0%, rgba(6, 182, 212, 0.11), transparent 60%),
+    radial-gradient(ellipse 55% 45% at 88% 12%, rgba(139, 92, 246, 0.09), transparent 58%),
+    radial-gradient(ellipse 50% 40% at 50% 100%, rgba(16, 185, 129, 0.06), transparent 60%);
+}
+
+.ws-glass {
+  background: rgba(8, 12, 22, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 12px 32px -12px rgba(0, 0, 0, 0.7);
+}
+
+.ws-card {
+  background: linear-gradient(180deg, rgba(11, 17, 30, 0.88) 0%, rgba(6, 10, 18, 0.92) 100%);
+  border: 1px solid rgba(34, 211, 238, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 10px 30px -15px rgba(0, 0, 0, 0.85);
+}
+
+/* Scroll-site-generator radial vignette & edge mask */
+.img-blend {
+  -webkit-mask-image: radial-gradient(ellipse 84% 84% at 50% 50%, #000 56%, transparent 100%);
+  mask-image: radial-gradient(ellipse 84% 84% at 50% 50%, #000 56%, transparent 100%);
+}
+
+.film-vignette {
+  background:
+    radial-gradient(ellipse 68% 72% at 50% 50%, transparent 45%, rgba(3, 5, 8, 0.92) 96%),
+    linear-gradient(to right, rgba(3, 5, 8, 0.92), transparent 18%, transparent 82%, rgba(3, 5, 8, 0.92)),
+    linear-gradient(to bottom, rgba(3, 5, 8, 0.55), transparent 16%, transparent 82%, rgba(3, 5, 8, 0.94));
+}
+
+.film-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0);
+  background-size: 24px 24px;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #030508;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(34, 211, 238, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.45);
+}
+
+/* React Flow dark theme adjustments */
+.react-flow__controls button {
+  background: #080d18 !important;
+  border-color: rgba(34, 211, 238, 0.2) !important;
+  color: #a5f3fc !important;
+}
+.react-flow__controls button:hover {
+  background: #0f172a !important;
+}
+.react-flow__minimap {
+  background: #050811 !important;
+  border: 1px solid rgba(34, 211, 238, 0.2) !important;
+}

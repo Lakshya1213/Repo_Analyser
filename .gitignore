@@ -1,0 +1,13 @@
+# Dependencies & build artifacts
+node_modules/
+repomind-website/node_modules/
+dist/
+repomind-website/dist/
+*.tsbuildinfo
+
+# Environment & local files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+*.log
