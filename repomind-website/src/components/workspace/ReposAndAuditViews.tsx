@@ -35,21 +35,30 @@ const STAGES: { key: IndexingStage; label: string }[] = [
 
 export function RepositoriesConsoleView({
   repos,
+  activeRepo: selectedRepo,
   files,
   symbols,
   onConnectRepo,
   onInspectCitation,
 }: {
   repos: Repository[];
+  activeRepo?: Repository;
   files: SourceFile[];
   symbols: CodeSymbol[];
-  onConnectRepo: (url: string, branch: string, onProgress: (s: IndexingStage, p: number) => void) => Promise<void>;
+  onConnectRepo: (
+    url: string,
+    branch: string,
+    onProgress: (s: IndexingStage, p: number) => void,
+    githubToken?: string
+  ) => Promise<void>;
   onInspectCitation: (c: Citation) => void;
 }) {
-  const [url, setUrl] = useState('https://github.com/fastapi-users/fastapi-backend');
-  const [branch, setBranch] = useState('main');
+  const [url, setUrl] = useState('https://github.com/pallets/click');
+  const [branch, setBranch] = useState('');
   const [usePat, setUsePat] = useState(false);
+  const [pat, setPat] = useState('');
   const [indexing, setIndexing] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
   const [stage, setStage] = useState<IndexingStage>('ready');
   const [pct, setPct] = useState(100);
   const [search, setSearch] = useState('');
@@ -60,11 +69,22 @@ export function RepositoriesConsoleView({
     e.preventDefault();
     if (!url.trim() || indexing) return;
     setIndexing(true);
+    setConnectError(null);
+    setStage('pending');
+    setPct(5);
     try {
-      await onConnectRepo(url.trim(), branch.trim() || 'main', (s, p) => {
-        setStage(s);
-        setPct(p);
-      });
+      await onConnectRepo(
+        url.trim(),
+        branch.trim(),
+        (s, p) => {
+          setStage(s);
+          setPct(p);
+        },
+        usePat ? pat.trim() : undefined
+      );
+    } catch (err) {
+      setStage('failed');
+      setConnectError(err instanceof Error ? err.message : 'Repository indexing failed');
     } finally {
       setIndexing(false);
     }
@@ -80,7 +100,7 @@ export function RepositoriesConsoleView({
       s.signature.toLowerCase().includes(search.toLowerCase())
   );
 
-  const activeRepo = repos[0];
+  const activeRepo = selectedRepo || repos[0];
 
   return (
     <div className="space-y-5 p-5">
@@ -192,12 +212,13 @@ export function RepositoriesConsoleView({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-slate-400">Branch</label>
+              <label className="mb-1 block text-[11px] text-slate-400">Branch (auto if blank)</label>
               <input
                 type="text"
                 value={branch}
+                placeholder="auto"
                 onChange={(e) => setBranch(e.target.value)}
-                className="w-full rounded-lg border border-white/10 bg-[#030508] px-3 py-2 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                className="w-full rounded-lg border border-white/10 bg-[#030508] px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
               />
             </div>
           </div>
@@ -223,9 +244,16 @@ export function RepositoriesConsoleView({
           {usePat && (
             <input
               type="password"
+              value={pat}
+              onChange={(e) => setPat(e.target.value)}
               placeholder="ghp_readonly_token_..."
               className="w-full rounded-lg border border-white/10 bg-[#030508] px-3 py-1.5 font-mono text-xs text-slate-200 placeholder-slate-600 focus:border-cyan-400 focus:outline-none"
             />
+          )}
+          {connectError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              {connectError}
+            </div>
           )}
         </form>
 
@@ -271,7 +299,7 @@ export function RepositoriesConsoleView({
         <div className="ws-card lg:col-span-4 space-y-3 rounded-xl p-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">
-              Indexed Files ({repos[0]?.filesCount || files.length})
+              Indexed Files ({activeRepo?.filesCount || files.length})
             </h3>
             <span className="font-mono text-[10px] text-cyan-400">SHA-256 verified</span>
           </div>
@@ -291,7 +319,7 @@ export function RepositoriesConsoleView({
               </button>
             ))}
           </div>
-          <div className="space-y-1.5">
+          <div className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
             {filteredFiles.map((f) => (
               <button
                 key={f.path}

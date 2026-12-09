@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -16,23 +16,19 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import {
-  MOCK_GRAPH_EDGES,
-  MOCK_GRAPH_NODES,
-  MOCK_IMPACT_REPORT,
-  MOCK_INITIAL_CHAT,
-  MOCK_REVIEWS,
-  MOCK_SOURCE_FILES,
-  MOCK_SYMBOLS,
-} from '../../mocks/mockData';
 import { api } from '../../services/api';
 import {
   AuditLogEntry,
   ChatMessage,
   Citation,
+  CodeSymbol,
+  GraphEdgeData,
+  GraphNodeData,
+  ImpactReport,
   IndexingStage,
   Repository,
   ReviewRequest,
+  SourceFile,
   User,
 } from '../../types/repomind';
 import Ambient3DCanvas from '../Ambient3DCanvas';
@@ -83,6 +79,15 @@ interface WorkspaceAppProps {
   onNotify: (msg: string) => void;
 }
 
+const EMPTY_IMPACT: ImpactReport = {
+  targetSymbol: 'No repository selected',
+  targetFile: '',
+  riskLevel: 'Low',
+  affectedFiles: [],
+  circularDependencies: [],
+  architecturalHubs: [],
+};
+
 export default function WorkspaceApp({
   user,
   initialRepos,
@@ -91,17 +96,55 @@ export default function WorkspaceApp({
   onOpenShowcase,
   onNotify,
 }: WorkspaceAppProps) {
-  const [activeTab, setActiveTab] = useState<TabKey>('chat');
+  const [activeTab, setActiveTab] = useState<TabKey>('repos');
   const [repos, setRepos] = useState<Repository[]>(initialRepos);
   const [activeRepoId, setActiveRepoId] = useState(initialRepos[0]?.id || '');
-  const [messages, setMessages] = useState<ChatMessage[]>(MOCK_INITIAL_CHAT);
+  const [files, setFiles] = useState<SourceFile[]>([]);
+  const [symbols, setSymbols] = useState<CodeSymbol[]>([]);
+  const [graphNodes, setGraphNodes] = useState<GraphNodeData[]>([]);
+  const [graphEdges, setGraphEdges] = useState<GraphEdgeData[]>([]);
+  const [impactReport, setImpactReport] = useState<ImpactReport>(EMPTY_IMPACT);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [queryInput, setQueryInput] = useState('');
   const [thinking, setThinking] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [activeCitation, setActiveCitation] = useState<Citation | null>(null);
-  const [reviews, setReviews] = useState<ReviewRequest[]>(MOCK_REVIEWS);
+  const [reviews, setReviews] = useState<ReviewRequest[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(initialLogs);
   const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (initialRepos.length > 0) {
+      setRepos(initialRepos);
+      setActiveRepoId((prev) => prev || initialRepos[0].id);
+    }
+  }, [initialRepos]);
+
+  async function refreshRepoArtifacts(repoId: string) {
+    if (!repoId) {
+      setFiles([]);
+      setSymbols([]);
+      setGraphNodes([]);
+      setGraphEdges([]);
+      setImpactReport(EMPTY_IMPACT);
+      return;
+    }
+    const [loadedFiles, loadedSymbols, loadedGraph, loadedImpact] = await Promise.all([
+      api.listFiles(repoId).catch(() => []),
+      api.listSymbols(repoId).catch(() => []),
+      api.getGraph(repoId).catch(() => ({ nodes: [], edges: [] })),
+      api.getImpactReport(repoId).catch(() => EMPTY_IMPACT),
+    ]);
+    setFiles(loadedFiles);
+    setSymbols(loadedSymbols);
+    setGraphNodes(loadedGraph.nodes);
+    setGraphEdges(loadedGraph.edges);
+    setImpactReport(loadedImpact);
+  }
+
+  useEffect(() => {
+    refreshRepoArtifacts(activeRepoId);
+  }, [activeRepoId]);
 
   const activeRepo = repos.find((r) => r.id === activeRepoId) || repos[0];
   const pendingCount = reviews.filter(
@@ -194,20 +237,31 @@ export default function WorkspaceApp({
   async function handleConnectRepo(
     url: string,
     branch: string,
-    onProgress: (s: IndexingStage, p: number) => void
+    onProgress: (s: IndexingStage, p: number) => void,
+    githubToken?: string
   ) {
-    const newRepo = await api.connectRepository(url, branch, onProgress);
-    setRepos((prev) => [newRepo, ...prev]);
+    const newRepo = await api.connectRepository(url, branch, onProgress, githubToken);
+    setRepos((prev) => [newRepo, ...prev.filter((r) => r.id !== newRepo.id)]);
     setActiveRepoId(newRepo.id);
+    await refreshRepoArtifacts(newRepo.id);
     onNotify(`Indexed ${newRepo.owner}/${newRepo.name} (${newRepo.filesCount} files)`);
   }
 
-  function handleSyncRepo() {
+  async function handleSyncRepo() {
+    if (!activeRepo || syncing) return;
     setSyncing(true);
-    setTimeout(() => {
+    try {
+      const updated = await api.syncRepository(activeRepo.id);
+      if (updated) {
+        setRepos((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      }
+      await refreshRepoArtifacts(activeRepo.id);
+      onNotify(`Incremental SHA-256 sync complete for ${activeRepo.owner}/${activeRepo.name}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Sync failed');
+    } finally {
       setSyncing(false);
-      onNotify(`Incremental SHA-256 sync complete for ${activeRepo?.name} (0 modified files).`);
-    }, 650);
+    }
   }
 
   const navItems: { key: TabKey; label: string; icon: typeof MessageSquareCode; badge?: number }[] = [
@@ -566,9 +620,9 @@ export default function WorkspaceApp({
 
           {activeTab === 'graph' && (
             <DependencyGraphView
-              graphNodes={MOCK_GRAPH_NODES}
-              graphEdges={MOCK_GRAPH_EDGES}
-              impact={MOCK_IMPACT_REPORT}
+              graphNodes={graphNodes}
+              graphEdges={graphEdges}
+              impact={impactReport}
               onInspectCitation={setActiveCitation}
             />
           )}
@@ -586,8 +640,9 @@ export default function WorkspaceApp({
           {activeTab === 'repos' && (
             <RepositoriesConsoleView
               repos={repos}
-              files={MOCK_SOURCE_FILES}
-              symbols={MOCK_SYMBOLS}
+              activeRepo={activeRepo}
+              files={files}
+              symbols={symbols}
               onConnectRepo={handleConnectRepo}
               onInspectCitation={setActiveCitation}
             />
@@ -599,7 +654,7 @@ export default function WorkspaceApp({
 
       <CodeInspectorDrawer
         citation={activeCitation}
-        files={MOCK_SOURCE_FILES}
+        files={files}
         onClose={() => setActiveCitation(null)}
       />
     </div>

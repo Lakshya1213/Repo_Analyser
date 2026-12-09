@@ -3,9 +3,8 @@ import { CheckCircle2 } from 'lucide-react';
 import AuthPortal from './components/auth/AuthPortal';
 import ScrollStoryPage from './components/scroll/ScrollStoryPage';
 import WorkspaceApp from './components/workspace/WorkspaceApp';
-import { MOCK_AUDIT_LOGS, MOCK_REPOSITORIES } from './mocks/mockData';
 import { api } from './services/api';
-import { AuthSession } from './types/repomind';
+import { AuthSession, Repository } from './types/repomind';
 
 type ViewMode = 'showcase' | 'auth' | 'workspace';
 
@@ -14,6 +13,15 @@ export default function App() {
   const [view, setView] = useState<ViewMode>('showcase');
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [toast, setToast] = useState<string | null>(null);
+  const [repos, setRepos] = useState<Repository[]>([]);
+
+  useEffect(() => {
+    if (!session) return;
+    api
+      .listRepositories()
+      .then((list) => setRepos(list))
+      .catch(() => setToast('Backend API unreachable — start FastAPI on port 8000.'));
+  }, [session]);
 
   useEffect(() => {
     if (!toast) return;
@@ -62,8 +70,8 @@ export default function App() {
       {view === 'workspace' && session && (
         <WorkspaceApp
           user={session.user}
-          initialRepos={MOCK_REPOSITORIES}
-          initialLogs={MOCK_AUDIT_LOGS}
+          initialRepos={repos}
+          initialLogs={[]}
           onSignOut={handleSignOut}
           onOpenShowcase={() => setView('showcase')}
           onNotify={setToast}

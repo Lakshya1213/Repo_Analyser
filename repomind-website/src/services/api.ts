@@ -24,8 +24,9 @@ import {
   UserRole,
 } from '../types/repomind';
 
-// Toggle to false once the FastAPI + LangGraph backend is running.
-export const USE_MOCK_API = true;
+// Live FastAPI backend active for Auth + Phase 1 Repo Ingestion & Files.
+// Phases 2-5 endpoints (AST symbols, RAG chat, Graph, HITL) remain previewed until built.
+export const USE_MOCK_API = false;
 const SESSION_KEY = 'repomind_auth_session_v1';
 const USERS_KEY = 'repomind_mock_users_v1';
 
@@ -87,8 +88,13 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       });
-      if (!res.ok) throw new Error('Invalid email or password');
-      return res.json();
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Invalid email or password');
+      }
+      const session = (await res.json()) as AuthSession;
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      return session;
     }
     await delay(450);
     const users = getStoredUsers();
@@ -115,8 +121,13 @@ export const api = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error('Could not register account');
-      return res.json();
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Could not register account');
+      }
+      const session = (await res.json()) as AuthSession;
+      localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+      return session;
     }
     await delay(500);
     const users = getStoredUsers();
@@ -141,6 +152,11 @@ export const api = {
   },
 
   async loginWithGitHub(): Promise<AuthSession> {
+    if (!USE_MOCK_API) {
+      throw new Error(
+        'GitHub OAuth requires Phase 6 client credentials. Use Email Sign In / Create Account or Demo Reviewer Login.'
+      );
+    }
     await delay(650);
     const user: User = {
       id: 'usr-gh-01',
@@ -162,22 +178,89 @@ export const api = {
 
   // ── Repository & Ingestion API (/api/repos/*) ────────────────────────
   async listRepositories(): Promise<Repository[]> {
+    if (!USE_MOCK_API) {
+      const res = await fetch('/api/repos');
+      if (!res.ok) throw new Error('Failed to load repositories from backend');
+      return res.json();
+    }
     return [...MOCK_REPOSITORIES];
   },
 
-  async listFiles(): Promise<SourceFile[]> {
+  async listFiles(repoId?: string): Promise<SourceFile[]> {
+    if (!USE_MOCK_API) {
+      if (!repoId) return [];
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/files`);
+      if (!res.ok) throw new Error('Failed to load indexed files');
+      return res.json();
+    }
     return [...MOCK_SOURCE_FILES];
   },
 
-  async listSymbols(): Promise<CodeSymbol[]> {
+  async listSymbols(repoId?: string): Promise<CodeSymbol[]> {
+    if (!USE_MOCK_API) {
+      if (!repoId) return [];
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/symbols`);
+      if (!res.ok) throw new Error('Failed to load AST symbols');
+      return res.json();
+    }
     return [...MOCK_SYMBOLS];
   },
 
   async connectRepository(
     githubUrl: string,
     branch: string,
-    onStage: (stage: IndexingStage, pct: number) => void
+    onStage: (stage: IndexingStage, pct: number) => void,
+    githubToken?: string
   ): Promise<Repository> {
+    if (!USE_MOCK_API) {
+      const res = await fetch('/api/repos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          githubUrl,
+          branch: branch || undefined,
+          githubToken: githubToken || undefined,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to connect repository');
+      }
+      const { jobId, repository } = (await res.json()) as {
+        repoId: string;
+        jobId: string;
+        repository: Repository;
+      };
+
+      return new Promise<Repository>((resolve, reject) => {
+        const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
+        es.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data) as {
+              stage: IndexingStage;
+              progressPct: number;
+              errorMessage?: string | null;
+              repository?: Repository | null;
+            };
+            onStage(data.stage, data.progressPct);
+            if (data.stage === 'ready') {
+              es.close();
+              resolve(data.repository || repository);
+            } else if (data.stage === 'failed') {
+              es.close();
+              reject(new Error(data.errorMessage || 'Repository indexing failed'));
+            }
+          } catch (err) {
+            es.close();
+            reject(err);
+          }
+        };
+        es.onerror = () => {
+          es.close();
+          reject(new Error('Lost SSE connection while indexing repository'));
+        };
+      });
+    }
     const clean = githubUrl.replace(/\/+$/, '');
     const parts = clean.split('/');
     const name = parts[parts.length - 1] || 'custom-service';
@@ -210,6 +293,44 @@ export const api = {
       status: 'ready',
       lastSyncedAt: 'Just now',
     };
+  },
+
+  async syncRepository(repoId: string): Promise<Repository | null> {
+    if (USE_MOCK_API) return null;
+    const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/sync`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Sync failed');
+    }
+    const { jobId } = (await res.json()) as { jobId: string };
+    return new Promise<Repository | null>((resolve, reject) => {
+      const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
+      es.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data) as {
+            stage: IndexingStage;
+            errorMessage?: string | null;
+            repository?: Repository | null;
+          };
+          if (data.stage === 'ready') {
+            es.close();
+            resolve(data.repository || null);
+          } else if (data.stage === 'failed') {
+            es.close();
+            reject(new Error(data.errorMessage || 'Sync failed'));
+          }
+        } catch (err) {
+          es.close();
+          reject(err);
+        }
+      };
+      es.onerror = () => {
+        es.close();
+        reject(new Error('Lost SSE connection during sync'));
+      };
+    });
   },
 
   // ── Investigation & Graph API ────────────────────────────────────────
@@ -451,19 +572,53 @@ export const api = {
     };
   },
 
-  async getGraph(): Promise<{ nodes: GraphNodeData[]; edges: GraphEdgeData[] }> {
+  async getGraph(repoId?: string): Promise<{ nodes: GraphNodeData[]; edges: GraphEdgeData[] }> {
+    if (!USE_MOCK_API) {
+      if (!repoId) return { nodes: [], edges: [] };
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/graph`);
+      if (!res.ok) return { nodes: [], edges: [] };
+      return res.json();
+    }
     return { nodes: MOCK_GRAPH_NODES, edges: MOCK_GRAPH_EDGES };
   },
 
-  async getImpactReport(): Promise<ImpactReport> {
+  async getImpactReport(repoId?: string, target?: string): Promise<ImpactReport> {
+    if (!USE_MOCK_API) {
+      if (!repoId) {
+        return {
+          targetSymbol: 'No symbol selected',
+          targetFile: '',
+          riskLevel: 'Low',
+          affectedFiles: [],
+          circularDependencies: [],
+          architecturalHubs: [],
+        };
+      }
+      const qs = target ? `?target=${encodeURIComponent(target)}` : '';
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/impact${qs}`);
+      if (res.ok) {
+        const data = (await res.json()) as ImpactReport | null;
+        if (data) return data;
+      }
+      return {
+        targetSymbol: 'No Python AST graph yet',
+        targetFile: '',
+        riskLevel: 'Low',
+        affectedFiles: [],
+        circularDependencies: [],
+        architecturalHubs: [],
+      };
+    }
     return MOCK_IMPACT_REPORT;
   },
 
   async listReviews(): Promise<ReviewRequest[]> {
+    if (!USE_MOCK_API) return [];
     return structuredClone(MOCK_REVIEWS);
   },
 
   async listAuditLogs(): Promise<AuditLogEntry[]> {
+    if (!USE_MOCK_API) return [];
     return [...MOCK_AUDIT_LOGS];
   },
 };

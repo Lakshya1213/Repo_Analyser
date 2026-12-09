@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Background,
   Controls,
@@ -45,11 +45,18 @@ export default function DependencyGraphView({
   impact,
   onInspectCitation,
 }: DependencyGraphViewProps) {
-  const [targetId, setTargetId] = useState('n-jwt');
+  const defaultTarget = graphNodes.find((n) => n.isTarget)?.id || graphNodes[0]?.id || 'n-jwt';
+  const [targetId, setTargetId] = useState(defaultTarget);
   const [direction, setDirection] = useState<'upstream' | 'downstream' | 'both'>('both');
   const [depth, setDepth] = useState<1 | 2 | 3>(2);
   const [highlightCycles, setHighlightCycles] = useState(true);
   const [viewMode, setViewMode] = useState<'flow' | '3d'>('flow');
+
+  useEffect(() => {
+    if (!graphNodes.some((n) => n.id === targetId)) {
+      setTargetId(graphNodes.find((n) => n.isTarget)?.id || graphNodes[0]?.id || '');
+    }
+  }, [graphNodes, targetId]);
 
   const visibleIds = useMemo(() => {
     const visited = new Set<string>([targetId]);
@@ -78,11 +85,14 @@ export default function DependencyGraphView({
     () =>
       graphNodes
         .filter((n) => visibleIds.has(n.id))
-        .map((n) => {
+        .map((n, idx) => {
           const isSelected = n.id === targetId;
           return {
             id: n.id,
-            position: NODE_POSITIONS[n.id] || { x: 100, y: 100 },
+            position: NODE_POSITIONS[n.id] || {
+              x: (idx % 4) * 240 + 40,
+              y: Math.floor(idx / 4) * 115 + 40,
+            },
             data: {
               label: (
                 <div

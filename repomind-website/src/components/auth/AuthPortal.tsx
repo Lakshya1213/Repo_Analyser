@@ -447,7 +447,7 @@ export default function AuthPortal({
 
           <div className="mt-5 flex items-center gap-2 rounded-xl border border-slate-800/80 bg-[#06070a]/70 px-3 py-2 text-[11px] text-slate-500">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-teal-400" />
-            <span>Mock auth persists locally in browser storage; swap USE_MOCK_API=false for FastAPI JWT.</span>
+            <span>Connected to live FastAPI + Supabase PostgreSQL authentication.</span>
           </div>
         </div>
       </div>
