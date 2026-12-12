@@ -11,7 +11,8 @@ from typing import Optional
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = BACKEND_ROOT.parent if BACKEND_ROOT.parent != Path("/") else BACKEND_ROOT
 ENV_FILE_PATH = PROJECT_ROOT / ".env"
 
 
@@ -58,6 +59,10 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="openai/gpt-oss-120b", alias="LLM_MODEL")
     llm_base_url: str = Field(default="https://api.groq.com/openai/v1", alias="LLM_BASE_URL")
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
+    cors_origins: str = Field(
+        default="http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        alias="CORS_ORIGINS",
+    )
 
     @field_validator("database_url")
     @classmethod
@@ -94,6 +99,11 @@ class Settings(BaseSettings):
         """Return absolute path for persistent offline embedding model cache."""
         path = self.model_cache_dir
         return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+    def resolved_cors_origins(self) -> list[str]:
+        """Return normalized allowed CORS origins from CORS_ORIGINS env var."""
+        origins = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        return origins or ["http://localhost:5173", "http://127.0.0.1:5173"]
 
 
 @lru_cache(maxsize=1)

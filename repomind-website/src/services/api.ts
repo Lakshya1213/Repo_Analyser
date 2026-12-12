@@ -28,6 +28,8 @@ import {
 // Live FastAPI backend active for Auth + Phase 1 Repo Ingestion & Files.
 // Phases 2-5 endpoints (AST symbols, RAG chat, Graph, HITL) remain previewed until built.
 export const USE_MOCK_API = false;
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const apiUrl = (path: string) => `${API_BASE_URL}${path}`;
 const SESSION_KEY = 'repomind_auth_session_v1';
 const USERS_KEY = 'repomind_mock_users_v1';
 
@@ -84,7 +86,7 @@ export const api = {
 
   async login(email: string, password: string): Promise<AuthSession> {
     if (!USE_MOCK_API) {
-      const res = await fetch('/api/auth/login', {
+      const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
@@ -117,7 +119,7 @@ export const api = {
     githubHandle?: string;
   }): Promise<AuthSession> {
     if (!USE_MOCK_API) {
-      const res = await fetch('/api/auth/register', {
+      const res = await fetch(apiUrl('/api/auth/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -180,7 +182,7 @@ export const api = {
   // ── Repository & Ingestion API (/api/repos/*) ────────────────────────
   async listRepositories(): Promise<Repository[]> {
     if (!USE_MOCK_API) {
-      const res = await fetch('/api/repos');
+      const res = await fetch(apiUrl('/api/repos'));
       if (!res.ok) throw new Error('Failed to load repositories from backend');
       return res.json();
     }
@@ -190,7 +192,7 @@ export const api = {
   async listFiles(repoId?: string): Promise<SourceFile[]> {
     if (!USE_MOCK_API) {
       if (!repoId) return [];
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/files`);
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/files`));
       if (!res.ok) throw new Error('Failed to load indexed files');
       return res.json();
     }
@@ -200,7 +202,7 @@ export const api = {
   async listSymbols(repoId?: string): Promise<CodeSymbol[]> {
     if (!USE_MOCK_API) {
       if (!repoId) return [];
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/symbols`);
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/symbols`));
       if (!res.ok) throw new Error('Failed to load AST symbols');
       return res.json();
     }
@@ -214,7 +216,7 @@ export const api = {
     githubToken?: string
   ): Promise<Repository> {
     if (!USE_MOCK_API) {
-      const res = await fetch('/api/repos', {
+      const res = await fetch(apiUrl('/api/repos'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -234,7 +236,7 @@ export const api = {
       };
 
       return new Promise<Repository>((resolve, reject) => {
-        const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
+        const es = new EventSource(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/stream`));
         es.onmessage = (event) => {
           try {
             const data = JSON.parse(event.data) as {
@@ -298,7 +300,7 @@ export const api = {
 
   async syncRepository(repoId: string): Promise<Repository | null> {
     if (USE_MOCK_API) return null;
-    const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/sync`, {
+    const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/sync`), {
       method: 'POST',
     });
     if (!res.ok) {
@@ -347,7 +349,7 @@ export const api = {
       if (!repoId) {
         throw new Error('Connect and select a repository first before asking questions.');
       }
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/ask`, {
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/ask`), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -364,7 +366,7 @@ export const api = {
       const { threadId } = (await res.json()) as { threadId: string };
 
       return new Promise<ChatMessage>((resolve, reject) => {
-        const es = new EventSource(`/api/threads/${encodeURIComponent(threadId)}/stream`);
+        const es = new EventSource(apiUrl(`/api/threads/${encodeURIComponent(threadId)}/stream`));
         es.onmessage = (event) => {
           try {
             const payload = JSON.parse(event.data) as {
@@ -633,7 +635,7 @@ export const api = {
   async getGraph(repoId?: string): Promise<{ nodes: GraphNodeData[]; edges: GraphEdgeData[] }> {
     if (!USE_MOCK_API) {
       if (!repoId) return { nodes: [], edges: [] };
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/graph`);
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/graph`));
       if (!res.ok) return { nodes: [], edges: [] };
       return res.json();
     }
@@ -653,7 +655,7 @@ export const api = {
         };
       }
       const qs = target ? `?target=${encodeURIComponent(target)}` : '';
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/impact${qs}`);
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/impact${qs}`));
       if (res.ok) {
         const data = (await res.json()) as ImpactReport | null;
         if (data) return data;
@@ -673,7 +675,7 @@ export const api = {
   async listThreads(repoId?: string): Promise<ChatMessage[]> {
     if (!USE_MOCK_API) {
       if (!repoId) return [];
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/threads`);
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/threads`));
       if (!res.ok) return [];
       return res.json();
     }
@@ -683,7 +685,7 @@ export const api = {
   async listChatSessions(repoId?: string): Promise<ChatSession[]> {
     if (!USE_MOCK_API) {
       if (!repoId) return [];
-      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/sessions`);
+      const res = await fetch(apiUrl(`/api/repos/${encodeURIComponent(repoId)}/sessions`));
       if (!res.ok) return [];
       return res.json();
     }
@@ -693,7 +695,7 @@ export const api = {
   async listReviews(repoId?: string): Promise<ReviewRequest[]> {
     if (!USE_MOCK_API) {
       const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : '';
-      const res = await fetch(`/api/reviews${qs}`);
+      const res = await fetch(apiUrl(`/api/reviews${qs}`));
       if (!res.ok) return [];
       return res.json();
     }
@@ -705,7 +707,7 @@ export const api = {
     userId: string,
     userName: string
   ): Promise<{ threadId: string; status: string; review?: ReviewRequest | null }> {
-    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/approve-level2`, {
+    const res = await fetch(apiUrl(`/api/reviews/${encodeURIComponent(threadId)}/approve-level2`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, userName }),
@@ -723,7 +725,7 @@ export const api = {
     userId: string,
     userName: string
   ): Promise<{ threadId: string; status: string; review?: ReviewRequest | null }> {
-    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/request-revisions`, {
+    const res = await fetch(apiUrl(`/api/reviews/${encodeURIComponent(threadId)}/request-revisions`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ feedback, userId, userName }),
@@ -740,7 +742,7 @@ export const api = {
     userId: string,
     userName: string
   ): Promise<{ threadId: string; status: string; review?: ReviewRequest | null }> {
-    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/reject`, {
+    const res = await fetch(apiUrl(`/api/reviews/${encodeURIComponent(threadId)}/reject`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, userName }),
@@ -763,7 +765,7 @@ export const api = {
     prResult?: { mode?: string; prUrl?: string; detail?: string };
     review?: ReviewRequest | null;
   }> {
-    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/authorize-pr`, {
+    const res = await fetch(apiUrl(`/api/reviews/${encodeURIComponent(threadId)}/authorize-pr`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ userId, userName, githubToken }),
@@ -778,7 +780,7 @@ export const api = {
   async listAuditLogs(repoId?: string): Promise<AuditLogEntry[]> {
     if (!USE_MOCK_API) {
       const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : '';
-      const res = await fetch(`/api/audit-logs${qs}`);
+      const res = await fetch(apiUrl(`/api/audit-logs${qs}`));
       if (!res.ok) return [];
       return res.json();
     }
