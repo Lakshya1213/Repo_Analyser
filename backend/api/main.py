@@ -380,47 +380,67 @@ def api_sync_repo(repo_id: UUID):
     return {"repoId": str(repo_id), "jobId": str(job_id)}
 
 
+def _load_job_payload(job_id: UUID) -> Optional[dict[str, Any]]:
+    with get_pg_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, repo_id, commit_sha, stage, progress_pct, files_total, files_done, error_message
+                FROM indexing_jobs
+                WHERE id = %s;
+                """,
+                (job_id,),
+            )
+            job = cur.fetchone()
+    if not job:
+        return None
+    repo = _fetch_repo_by_id(job["repo_id"])
+    return {
+        "jobId": str(job["id"]),
+        "repoId": str(job["repo_id"]),
+        "stage": _map_ui_stage(job["stage"]),
+        "progressPct": float(job["progress_pct"]),
+        "filesTotal": int(job["files_total"] or 0),
+        "errorMessage": job["error_message"],
+        "repository": repo,
+    }
+
+
+@app.get("/api/jobs/{job_id}")
+def api_get_job(job_id: UUID):
+    payload = _load_job_payload(job_id)
+    if not payload:
+        raise HTTPException(status_code=404, detail="Indexing job not found.")
+    return payload
+
+
 @app.get("/api/jobs/{job_id}/stream")
 async def api_stream_job(job_id: UUID):
     async def event_generator():
         last_payload = None
+        idle_ticks = 0
         while True:
-            with get_pg_connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT id, repo_id, commit_sha, stage, progress_pct, files_total, files_done, error_message
-                        FROM indexing_jobs
-                        WHERE id = %s;
-                        """,
-                        (job_id,),
-                    )
-                    job = cur.fetchone()
-
-            if not job:
+            payload = _load_job_payload(job_id)
+            if not payload:
                 err_data = json.dumps({"stage": "failed", "progressPct": 0, "errorMessage": "Job not found"})
                 yield f"data: {err_data}\n\n"
                 return
 
-            repo = _fetch_repo_by_id(job["repo_id"])
-            payload = {
-                "jobId": str(job["id"]),
-                "repoId": str(job["repo_id"]),
-                "stage": _map_ui_stage(job["stage"]),
-                "progressPct": float(job["progress_pct"]),
-                "filesTotal": int(job["files_total"] or 0),
-                "errorMessage": job["error_message"],
-                "repository": repo,
-            }
             encoded = json.dumps(payload)
             if encoded != last_payload:
                 yield f"data: {encoded}\n\n"
                 last_payload = encoded
+                idle_ticks = 0
+            else:
+                idle_ticks += 1
+                if idle_ticks >= 5:
+                    yield ": keepalive\n\n"
+                    idle_ticks = 0
 
-            if job["stage"] in {"ready", "failed"}:
+            if payload["stage"] in {"ready", "failed"}:
                 return
 
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(1.0)
 
     return StreamingResponse(
         event_generator(),
@@ -989,13 +1009,19 @@ async def api_stream_thread(thread_id: str):
         raise HTTPException(status_code=404, detail="Investigation thread not found.")
 
     async def event_generator():
+        idle_ticks = 0
         try:
             while True:
                 try:
                     item = event_q.get_nowait()
                 except queue.Empty:
-                    await asyncio.sleep(0.15)
+                    idle_ticks += 1
+                    if idle_ticks >= 25:
+                        yield ": keepalive\n\n"
+                        idle_ticks = 0
+                    await asyncio.sleep(0.2)
                     continue
+                idle_ticks = 0
                 if item is None:
                     return
                 yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"

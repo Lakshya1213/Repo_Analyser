@@ -33,6 +33,106 @@ const apiUrl = (path: string) => `${API_BASE_URL}${path}`;
 const SESSION_KEY = 'repomind_auth_session_v1';
 const USERS_KEY = 'repomind_mock_users_v1';
 
+interface JobStreamPayload {
+  stage: IndexingStage;
+  progressPct?: number;
+  errorMessage?: string | null;
+  repository?: Repository | null;
+}
+
+/**
+ * Subscribe to live job SSE updates and transparently fall back to HTTP polling
+ * if the reverse proxy closes an idle SSE stream.
+ */
+async function waitForIndexingJob(
+  jobId: string,
+  fallbackRepo: Repository | null,
+  failureMessage: string,
+  onStage?: (stage: IndexingStage, progressPct: number) => void,
+): Promise<Repository | null> {
+  return new Promise<Repository | null>((resolve, reject) => {
+    let settled = false;
+    let pollingStarted = false;
+    const jobStreamUrl = apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
+    const jobStatusUrl = apiUrl(`/api/jobs/${encodeURIComponent(jobId)}`);
+    const es = new EventSource(jobStreamUrl);
+
+    const finishResolve = (repo: Repository | null) => {
+      if (settled) return;
+      settled = true;
+      es.close();
+      resolve(repo);
+    };
+
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      es.close();
+      reject(err instanceof Error ? err : new Error(String(err)));
+    };
+
+    const handlePayload = (data: JobStreamPayload): boolean => {
+      if (onStage && typeof data.progressPct === 'number') {
+        onStage(data.stage, data.progressPct);
+      }
+      if (data.stage === 'ready') {
+        finishResolve(data.repository || fallbackRepo);
+        return true;
+      }
+      if (data.stage === 'failed') {
+        finishReject(new Error(data.errorMessage || failureMessage));
+        return true;
+      }
+      return false;
+    };
+
+    const pollUntilDone = async () => {
+      if (pollingStarted || settled) return;
+      pollingStarted = true;
+      let consecutiveErrors = 0;
+      const deadline = Date.now() + 10 * 60 * 1000;
+
+      while (!settled && Date.now() < deadline) {
+        await delay(2000);
+        if (settled) return;
+        try {
+          const pollRes = await fetch(jobStatusUrl);
+          if (!pollRes.ok) {
+            consecutiveErrors += 1;
+          } else {
+            consecutiveErrors = 0;
+            const data = (await pollRes.json()) as JobStreamPayload;
+            if (handlePayload(data)) return;
+          }
+        } catch {
+          consecutiveErrors += 1;
+        }
+        if (consecutiveErrors >= 15) {
+          finishReject(new Error('Lost connection while indexing repository'));
+          return;
+        }
+      }
+      if (!settled) {
+        finishReject(new Error('Timed out waiting for repository indexing to finish'));
+      }
+    };
+
+    es.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data) as JobStreamPayload;
+        handlePayload(data);
+      } catch (err) {
+        finishReject(err);
+      }
+    };
+
+    es.onerror = () => {
+      es.close();
+      void pollUntilDone();
+    };
+  });
+}
+
 interface StoredUser extends User {
   password: string;
 }
@@ -235,34 +335,10 @@ export const api = {
         repository: Repository;
       };
 
-      return new Promise<Repository>((resolve, reject) => {
-        const es = new EventSource(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/stream`));
-        es.onmessage = (event) => {
-          try {
-            const data = JSON.parse(event.data) as {
-              stage: IndexingStage;
-              progressPct: number;
-              errorMessage?: string | null;
-              repository?: Repository | null;
-            };
-            onStage(data.stage, data.progressPct);
-            if (data.stage === 'ready') {
-              es.close();
-              resolve(data.repository || repository);
-            } else if (data.stage === 'failed') {
-              es.close();
-              reject(new Error(data.errorMessage || 'Repository indexing failed'));
-            }
-          } catch (err) {
-            es.close();
-            reject(err);
-          }
-        };
-        es.onerror = () => {
-          es.close();
-          reject(new Error('Lost SSE connection while indexing repository'));
-        };
-      });
+      return (
+        (await waitForIndexingJob(jobId, repository, 'Repository indexing failed', onStage)) ||
+        repository
+      );
     }
     const clean = githubUrl.replace(/\/+$/, '');
     const parts = clean.split('/');
@@ -308,32 +384,7 @@ export const api = {
       throw new Error(err.detail || 'Sync failed');
     }
     const { jobId } = (await res.json()) as { jobId: string };
-    return new Promise<Repository | null>((resolve, reject) => {
-      const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
-      es.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data) as {
-            stage: IndexingStage;
-            errorMessage?: string | null;
-            repository?: Repository | null;
-          };
-          if (data.stage === 'ready') {
-            es.close();
-            resolve(data.repository || null);
-          } else if (data.stage === 'failed') {
-            es.close();
-            reject(new Error(data.errorMessage || 'Sync failed'));
-          }
-        } catch (err) {
-          es.close();
-          reject(err);
-        }
-      };
-      es.onerror = () => {
-        es.close();
-        reject(new Error('Lost SSE connection during sync'));
-      };
-    });
+    return waitForIndexingJob(jobId, null, 'Sync failed');
   },
 
   // ── Investigation & Graph API ────────────────────────────────────────

@@ -73,6 +73,7 @@ def get_embedder(
             model = TextEmbedding(
                 model_name=name,
                 cache_dir=str(cdir),
+                threads=1,
                 local_files_only=True,
             )
             if not marker.exists() and any(cdir.rglob("*.onnx")):
@@ -83,6 +84,7 @@ def get_embedder(
             model = TextEmbedding(
                 model_name=name,
                 cache_dir=str(cdir),
+                threads=1,
                 local_files_only=False,
             )
             marker.write_text("cached\n", encoding="utf-8")
@@ -107,7 +109,7 @@ def embed_documents(texts: Iterable[str]) -> np.ndarray:
     if not items:
         return np.empty((0, 0), dtype=np.float32)
     model = get_embedder()
-    raw = np.array(list(model.embed(items)), dtype=np.float32)
+    raw = np.array(list(model.embed(items, batch_size=16)), dtype=np.float32)
     return _l2_normalize(raw)
 
 

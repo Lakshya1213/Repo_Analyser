@@ -19,7 +19,8 @@ RUN pip install --upgrade pip && pip install -r requirements.txt
 
 COPY . .
 
-RUN mkdir -p /app/data/workspaces /app/data/faiss /app/data/models
+RUN mkdir -p /app/data/workspaces /app/data/faiss /app/data/models && \
+    python -c "from pathlib import Path; from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/app/data/models', threads=1); Path('/app/data/models/.ready_BAAI__bge-small-en-v1.5').write_text('cached\n', encoding='utf-8')"
 
 EXPOSE 8000
 
