@@ -30,6 +30,13 @@ MONGO_COLLECTIONS = [
     "graph_snapshots",
     "agent_traces",
     "sandbox_artifacts",
+    "eval_reports",
+]
+
+OPTIONAL_PG_CHECKPOINT_TABLES = [
+    "checkpoint_writes",
+    "checkpoint_blobs",
+    "checkpoints",
 ]
 
 
@@ -47,22 +54,68 @@ def reset_all_data() -> dict:
             tables_sql = ", ".join(PG_TABLES_TO_TRUNCATE)
             cur.execute(f"TRUNCATE TABLE {tables_sql} RESTART IDENTITY CASCADE;")
 
+            for cp_tbl in OPTIONAL_PG_CHECKPOINT_TABLES:
+                cur.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = %s
+                    ) AS exists_flag;
+                    """,
+                    (cp_tbl,),
+                )
+                if cur.fetchone()["exists_flag"]:
+                    cur.execute(f"SELECT COUNT(*) AS cnt FROM {cp_tbl};")
+                    before_pg[cp_tbl] = int(cur.fetchone()["cnt"])
+                    cur.execute(f"TRUNCATE TABLE {cp_tbl} RESTART IDENTITY CASCADE;")
+                    after_pg_cp = 0
+                    cur.execute(f"SELECT COUNT(*) AS cnt FROM {cp_tbl};")
+                    after_pg_cp = int(cur.fetchone()["cnt"])
+                else:
+                    before_pg[cp_tbl] = 0
+                    after_pg_cp = 0
+                before_pg.setdefault(cp_tbl, 0)
+                # include checkpoint tables in after_pg too
+
             after_pg = {}
             for tbl in PG_TABLES_TO_TRUNCATE:
                 cur.execute(f"SELECT COUNT(*) AS cnt FROM {tbl};")
                 after_pg[tbl] = int(cur.fetchone()["cnt"])
+            for cp_tbl in OPTIONAL_PG_CHECKPOINT_TABLES:
+                cur.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM information_schema.tables
+                        WHERE table_schema = 'public' AND table_name = %s
+                    ) AS exists_flag;
+                    """,
+                    (cp_tbl,),
+                )
+                if cur.fetchone()["exists_flag"]:
+                    cur.execute(f"SELECT COUNT(*) AS cnt FROM {cp_tbl};")
+                    after_pg[cp_tbl] = int(cur.fetchone()["cnt"])
         conn.commit()
 
-    db = get_mongo_db()
     before_mongo = {}
     after_mongo = {}
-    for col in MONGO_COLLECTIONS:
-        before_mongo[col] = db[col].count_documents({})
-        db[col].delete_many({})
-        after_mongo[col] = db[col].count_documents({})
+    try:
+        db = get_mongo_db()
+        for col in MONGO_COLLECTIONS:
+            before_mongo[col] = db[col].count_documents({})
+            db[col].delete_many({})
+            after_mongo[col] = db[col].count_documents({})
+    except Exception as exc:
+        before_mongo = {"status": f"unavailable ({type(exc).__name__})"}
+        after_mongo = {"status": "skipped (update Atlas IP whitelist to clear remotely)"}
 
     removed_dirs = 0
-    for target_dir in [settings.resolved_workspace_dir(), settings.resolved_faiss_dir()]:
+    data_parent = settings.resolved_workspace_dir().parent
+    for target_dir in [
+        settings.resolved_workspace_dir(),
+        settings.resolved_faiss_dir(),
+        data_parent / "sandboxes",
+        data_parent / "evals",
+    ]:
         if target_dir.exists():
             for child in list(target_dir.iterdir()):
                 if child.is_dir():

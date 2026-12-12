@@ -12,6 +12,7 @@ import {
   AuditLogEntry,
   AuthSession,
   ChatMessage,
+  ChatSession,
   CodeSymbol,
   GraphEdgeData,
   GraphNodeData,
@@ -334,7 +335,64 @@ export const api = {
   },
 
   // ── Investigation & Graph API ────────────────────────────────────────
-  async askRepository(query: string): Promise<ChatMessage> {
+  async askRepository(
+    query: string,
+    repoId?: string,
+    onStep?: (step: import('../types/repomind').AgentToolStep) => void,
+    userId?: string,
+    sessionId?: string,
+    sessionTitle?: string
+  ): Promise<ChatMessage> {
+    if (!USE_MOCK_API) {
+      if (!repoId) {
+        throw new Error('Connect and select a repository first before asking questions.');
+      }
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          userId: userId || 'web-user',
+          sessionId,
+          sessionTitle,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to start investigation');
+      }
+      const { threadId } = (await res.json()) as { threadId: string };
+
+      return new Promise<ChatMessage>((resolve, reject) => {
+        const es = new EventSource(`/api/threads/${encodeURIComponent(threadId)}/stream`);
+        es.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(event.data) as {
+              type: 'step' | 'done' | 'error';
+              step?: import('../types/repomind').AgentToolStep;
+              message?: ChatMessage;
+              detail?: string;
+            };
+            if (payload.type === 'step' && payload.step) {
+              onStep?.(payload.step);
+            } else if (payload.type === 'done' && payload.message) {
+              es.close();
+              resolve(payload.message);
+            } else if (payload.type === 'error') {
+              es.close();
+              reject(new Error(payload.detail || 'Investigation failed'));
+            }
+          } catch (err) {
+            es.close();
+            reject(err);
+          }
+        };
+        es.onerror = () => {
+          es.close();
+          reject(new Error('Lost SSE connection during investigation'));
+        };
+      });
+    }
     const q = query.toLowerCase();
     await delay(550);
 
@@ -612,13 +670,118 @@ export const api = {
     return MOCK_IMPACT_REPORT;
   },
 
-  async listReviews(): Promise<ReviewRequest[]> {
-    if (!USE_MOCK_API) return [];
+  async listThreads(repoId?: string): Promise<ChatMessage[]> {
+    if (!USE_MOCK_API) {
+      if (!repoId) return [];
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/threads`);
+      if (!res.ok) return [];
+      return res.json();
+    }
+    return [];
+  },
+
+  async listChatSessions(repoId?: string): Promise<ChatSession[]> {
+    if (!USE_MOCK_API) {
+      if (!repoId) return [];
+      const res = await fetch(`/api/repos/${encodeURIComponent(repoId)}/sessions`);
+      if (!res.ok) return [];
+      return res.json();
+    }
+    return [];
+  },
+
+  async listReviews(repoId?: string): Promise<ReviewRequest[]> {
+    if (!USE_MOCK_API) {
+      const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : '';
+      const res = await fetch(`/api/reviews${qs}`);
+      if (!res.ok) return [];
+      return res.json();
+    }
     return structuredClone(MOCK_REVIEWS);
   },
 
-  async listAuditLogs(): Promise<AuditLogEntry[]> {
-    if (!USE_MOCK_API) return [];
+  async approveLevel2(
+    threadId: string,
+    userId: string,
+    userName: string
+  ): Promise<{ threadId: string; status: string; review?: ReviewRequest | null }> {
+    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/approve-level2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, userName }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Level 2 approval failed');
+    }
+    return res.json();
+  },
+
+  async requestRevisions(
+    threadId: string,
+    feedback: string,
+    userId: string,
+    userName: string
+  ): Promise<{ threadId: string; status: string; review?: ReviewRequest | null }> {
+    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/request-revisions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ feedback, userId, userName }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Revision request failed');
+    }
+    return res.json();
+  },
+
+  async rejectReview(
+    threadId: string,
+    userId: string,
+    userName: string
+  ): Promise<{ threadId: string; status: string; review?: ReviewRequest | null }> {
+    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, userName }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Reject failed');
+    }
+    return res.json();
+  },
+
+  async authorizeLevel3PR(
+    threadId: string,
+    userId: string,
+    userName: string,
+    githubToken?: string
+  ): Promise<{
+    threadId: string;
+    status: string;
+    prResult?: { mode?: string; prUrl?: string; detail?: string };
+    review?: ReviewRequest | null;
+  }> {
+    const res = await fetch(`/api/reviews/${encodeURIComponent(threadId)}/authorize-pr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, userName, githubToken }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Level 3 PR authorization failed');
+    }
+    return res.json();
+  },
+
+  async listAuditLogs(repoId?: string): Promise<AuditLogEntry[]> {
+    if (!USE_MOCK_API) {
+      const qs = repoId ? `?repo_id=${encodeURIComponent(repoId)}` : '';
+      const res = await fetch(`/api/audit-logs${qs}`);
+      if (!res.ok) return [];
+      return res.json();
+    }
     return [...MOCK_AUDIT_LOGS];
   },
 };

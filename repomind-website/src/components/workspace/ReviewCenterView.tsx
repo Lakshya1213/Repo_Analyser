@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -15,25 +15,36 @@ import { ReviewRequest } from '../../types/repomind';
 
 interface ReviewCenterViewProps {
   reviews: ReviewRequest[];
-  onApproveLevel2: (threadId: string) => void;
-  onRequestRevisions: (threadId: string, feedback: string) => void;
-  onReject: (threadId: string) => void;
-  onAuthorizeLevel3PR: (threadId: string) => void;
+  initialSelectedId?: string;
+  busy?: boolean;
+  onApproveLevel2: (threadId: string) => void | Promise<void>;
+  onRequestRevisions: (threadId: string, feedback: string) => void | Promise<void>;
+  onReject: (threadId: string) => void | Promise<void>;
+  onAuthorizeLevel3PR: (threadId: string) => void | Promise<void>;
 }
 
 export default function ReviewCenterView({
   reviews,
+  initialSelectedId,
+  busy = false,
   onApproveLevel2,
   onRequestRevisions,
   onReject,
   onAuthorizeLevel3PR,
 }: ReviewCenterViewProps) {
-  const [selectedId, setSelectedId] = useState(reviews[0]?.threadId || '');
+  const [selectedId, setSelectedId] = useState(initialSelectedId || reviews[0]?.threadId || '');
   const [activeFileIdx, setActiveFileIdx] = useState(0);
   const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
   const [showFeedbackBox, setShowFeedbackBox] = useState(false);
   const [feedbackText, setFeedbackText] = useState('');
   const [showLogs, setShowLogs] = useState(false);
+
+  useEffect(() => {
+    if (initialSelectedId && reviews.some((r) => r.threadId === initialSelectedId)) {
+      setSelectedId(initialSelectedId);
+      setActiveFileIdx(0);
+    }
+  }, [initialSelectedId, reviews]);
 
   const selected = reviews.find((r) => r.threadId === selectedId) || reviews[0];
   if (!selected) {
@@ -47,9 +58,9 @@ export default function ReviewCenterView({
   const currentFile = selected.diffs[activeFileIdx] || selected.diffs[0];
 
   return (
-    <div className="grid h-full grid-cols-1 gap-4 p-5 lg:grid-cols-12">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 p-5 lg:grid-cols-12">
       {/* Left Queue */}
-      <div className="ws-card lg:col-span-4 flex flex-col gap-3 rounded-xl p-4">
+      <div className="ws-card lg:col-span-4 flex min-h-0 flex-col gap-3 overflow-y-auto rounded-xl p-4">
         <div className="flex items-center justify-between border-b border-white/10 pb-3">
           <div>
             <h2 className="font-display text-sm font-semibold text-white">
@@ -136,7 +147,7 @@ export default function ReviewCenterView({
       </div>
 
       {/* Right Workbench */}
-      <div className="ws-card lg:col-span-8 flex flex-col gap-4 overflow-auto rounded-xl p-5">
+      <div className="ws-card lg:col-span-8 flex min-h-0 flex-col gap-4 overflow-y-auto rounded-xl p-5">
         {/* Header & Rationale */}
         <div className="border-b border-slate-800 pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -241,33 +252,74 @@ export default function ReviewCenterView({
           </div>
 
           <div className="max-h-72 overflow-auto p-3 font-mono text-xs leading-6">
-            {currentFile?.hunks.map((hunk, hi) => (
-              <div key={hi} className="space-y-0.5">
-                {hunk.lines.map((ln, li) => (
-                  <div
-                    key={li}
-                    className={`flex rounded px-2 ${
-                      ln.type === 'add'
-                        ? 'bg-emerald-500/15 text-emerald-200'
-                        : ln.type === 'remove'
-                          ? 'bg-rose-500/15 text-rose-200'
-                          : 'text-slate-400'
-                    }`}
-                  >
-                    <span className="w-7 select-none text-right text-[10px] text-slate-600">
-                      {ln.oldLine ?? ''}
-                    </span>
-                    <span className="mr-2 w-7 select-none text-right text-[10px] text-slate-600">
-                      {ln.newLine ?? ''}
-                    </span>
-                    <span className="mr-2 w-3 select-none font-bold">
-                      {ln.type === 'add' ? '+' : ln.type === 'remove' ? '-' : ' '}
-                    </span>
-                    <pre className="whitespace-pre-wrap break-all">{ln.text || ' '}</pre>
+            {diffMode === 'unified' ? (
+              currentFile?.hunks.map((hunk, hi) => (
+                <div key={hi} className="space-y-0.5">
+                  {hunk.lines.map((ln, li) => (
+                    <div
+                      key={li}
+                      className={`flex rounded px-2 ${
+                        ln.type === 'add'
+                          ? 'bg-emerald-500/15 text-emerald-200'
+                          : ln.type === 'remove'
+                            ? 'bg-rose-500/15 text-rose-200'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      <span className="w-7 select-none text-right text-[10px] text-slate-600">
+                        {ln.oldLine ?? ''}
+                      </span>
+                      <span className="mr-2 w-7 select-none text-right text-[10px] text-slate-600">
+                        {ln.newLine ?? ''}
+                      </span>
+                      <span className="mr-2 w-3 select-none font-bold">
+                        {ln.type === 'add' ? '+' : ln.type === 'remove' ? '-' : ' '}
+                      </span>
+                      <pre className="whitespace-pre-wrap break-all">{ln.text || ' '}</pre>
+                    </div>
+                  ))}
+                </div>
+              ))
+            ) : (
+              currentFile?.hunks.map((hunk, hi) => (
+                <div key={hi} className="grid grid-cols-2 gap-2 border-b border-slate-800/60 pb-2 mb-2">
+                  <div className="space-y-0.5">
+                    {hunk.lines
+                      .filter((ln) => ln.type !== 'add')
+                      .map((ln, li) => (
+                        <div
+                          key={li}
+                          className={`flex rounded px-2 ${
+                            ln.type === 'remove' ? 'bg-rose-500/15 text-rose-200' : 'text-slate-400'
+                          }`}
+                        >
+                          <span className="mr-2 w-7 select-none text-right text-[10px] text-slate-600">
+                            {ln.oldLine ?? ''}
+                          </span>
+                          <pre className="whitespace-pre-wrap break-all">{ln.text || ' '}</pre>
+                        </div>
+                      ))}
                   </div>
-                ))}
-              </div>
-            ))}
+                  <div className="space-y-0.5">
+                    {hunk.lines
+                      .filter((ln) => ln.type !== 'remove')
+                      .map((ln, li) => (
+                        <div
+                          key={li}
+                          className={`flex rounded px-2 ${
+                            ln.type === 'add' ? 'bg-emerald-500/15 text-emerald-200' : 'text-slate-400'
+                          }`}
+                        >
+                          <span className="mr-2 w-7 select-none text-right text-[10px] text-slate-600">
+                            {ln.newLine ?? ''}
+                          </span>
+                          <pre className="whitespace-pre-wrap break-all">{ln.text || ' '}</pre>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 
@@ -306,15 +358,16 @@ export default function ReviewCenterView({
                     Cancel
                   </button>
                   <button
+                    disabled={busy}
                     onClick={() => {
-                      if (!feedbackText.trim()) return;
+                      if (!feedbackText.trim() || busy) return;
                       onRequestRevisions(selected.threadId, feedbackText.trim());
                       setFeedbackText('');
                       setShowFeedbackBox(false);
                     }}
-                    className="rounded-lg bg-gradient-to-r from-cyan-500 to-teal-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:from-cyan-400 hover:to-teal-300"
+                    className="rounded-lg bg-gradient-to-r from-cyan-500 to-teal-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:from-cyan-400 hover:to-teal-300 disabled:opacity-50"
                   >
-                    Send Feedback &amp; Regenerate Diff
+                    {busy ? 'Regenerating Diff...' : 'Send Feedback & Regenerate Diff'}
                   </button>
                 </div>
               </div>
@@ -322,22 +375,25 @@ export default function ReviewCenterView({
 
             <div className="flex flex-wrap gap-2.5 pt-1">
               <button
+                disabled={busy}
                 onClick={() => onApproveLevel2(selected.threadId)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                Approve &amp; Apply to Local Branch
+                {busy ? 'Committing Branch...' : 'Approve & Apply to Local Branch'}
               </button>
               <button
+                disabled={busy}
                 onClick={() => setShowFeedbackBox((s) => !s)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/10 px-4 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/10 px-4 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 disabled:opacity-50"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
                 Request Revisions
               </button>
               <button
+                disabled={busy}
                 onClick={() => onReject(selected.threadId)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
               >
                 <XCircle className="h-3.5 w-3.5" />
                 Reject Changes
@@ -377,11 +433,12 @@ export default function ReviewCenterView({
               </pre>
             </div>
             <button
+              disabled={busy}
               onClick={() => onAuthorizeLevel3PR(selected.threadId)}
-              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-600/25 transition hover:bg-rose-500"
+              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-600/25 transition hover:bg-rose-500 disabled:opacity-50"
             >
               <GitPullRequest className="h-3.5 w-3.5" />
-              Authorize Git Push &amp; Open Pull Request
+              {busy ? 'Authorizing PR...' : 'Authorize Git Push & Open Pull Request'}
             </button>
             </div>
           </div>

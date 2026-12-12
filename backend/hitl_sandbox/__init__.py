@@ -1,1 +1,1 @@
-"""Phase 5: Persistent HITL approval gates, git worktree sandbox runner, and audit logging."""
+"""Phase 5 Isolated Git Worktree Sandbox, Verification Runner, and HITL Persistence."""

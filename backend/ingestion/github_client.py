@@ -1,6 +1,8 @@
 """GitHub URL normalization and single-call REST API pre-flight checks."""
 
+import os
 import re
+import subprocess
 from urllib.parse import urlparse
 
 import httpx
@@ -58,6 +60,40 @@ def parse_github_url(raw_url: str) -> ParsedGitHubUrl:
     return ParsedGitHubUrl(owner=owner, name=name, canonical_url=canonical)
 
 
+def _fallback_ls_remote_metadata(
+    parsed: ParsedGitHubUrl, timeout_seconds: float = 15.0
+) -> RepoPreflightMetadata | None:
+    """Resolve public repo visibility & default branch via `git ls-remote` when REST API is rate-limited."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        proc = subprocess.run(
+            ["git", "ls-remote", "--symref", f"{parsed.canonical_url}.git", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    default_branch = "main"
+    for line in (proc.stdout or "").splitlines():
+        m = re.match(r"^ref:\s+refs/heads/([^\s]+)\s+HEAD$", line.strip())
+        if m:
+            default_branch = m.group(1)
+            break
+    return RepoPreflightMetadata(
+        owner=parsed.owner,
+        name=parsed.name,
+        canonical_url=parsed.canonical_url,
+        default_branch=default_branch,
+        size_kb=0,
+        is_private=False,
+    )
+
+
 def fetch_repo_metadata(
     parsed: ParsedGitHubUrl,
     github_token: str | None = None,
@@ -86,8 +122,14 @@ def fetch_repo_metadata(
         )
     if response.status_code in {401, 403}:
         remaining = response.headers.get("X-RateLimit-Remaining")
-        if remaining == "0":
-            raise IngestionError("GitHub API rate limit exceeded. Configure GITHUB_TOKEN in .env.")
+        if remaining == "0" or response.status_code == 403:
+            if not github_token:
+                fallback = _fallback_ls_remote_metadata(parsed, timeout_seconds=timeout_seconds)
+                if fallback is not None:
+                    return fallback
+            raise IngestionError(
+                "GitHub API rate limit exceeded. Configure GITHUB_TOKEN in .env or attach a PAT."
+            )
         raise IngestionError(
             f"GitHub API denied access to '{parsed.owner}/{parsed.name}' (HTTP {response.status_code})."
         )

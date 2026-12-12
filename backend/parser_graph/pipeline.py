@@ -145,16 +145,20 @@ def parse_and_build_graph(
         symbols=all_symbols,
         references=all_references,
     )
-    save_ast_documents_to_mongo(
-        repo_id=repo_id, commit_sha=commit_sha, file_results=all_file_results
-    )
-    save_graph_snapshot_to_mongo(
-        repo_id=repo_id,
-        commit_sha=commit_sha,
-        graph=graph,
-        cycles=cycles,
-        hubs=hubs,
-    )
+    try:
+        save_ast_documents_to_mongo(
+            repo_id=repo_id, commit_sha=commit_sha, file_results=all_file_results
+        )
+        save_graph_snapshot_to_mongo(
+            repo_id=repo_id,
+            commit_sha=commit_sha,
+            graph=graph,
+            cycles=cycles,
+            hubs=hubs,
+        )
+    except Exception:
+        # Supabase remains system of record if MongoDB Atlas IP whitelist needs refreshing
+        pass
 
     internal_edges = sum(1 for r in all_references if r.target_qualified_name is not None)
     external_edges = sum(1 for r in all_references if r.target_qualified_name is None)

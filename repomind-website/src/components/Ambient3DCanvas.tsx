@@ -21,34 +21,65 @@ export default function Ambient3DCanvas({
   speedMs = 9000,
   interactive = true,
 }: Ambient3DCanvasProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { ready, draw } = useFrameSequence(sequence);
+  const { ready, draw } = useFrameSequence(sequence, undefined, {
+    maxDpr: interactive ? 1.25 : 1,
+  });
+  const drawRef = useRef(draw);
+  drawRef.current = draw;
   const hoverProgress = useRef<number | null>(null);
   const [isHovered, setIsHovered] = useState(false);
+  const [isVisible, setIsVisible] = useState(true);
 
   useEffect(() => {
-    if (!ready) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      ([entry]) => setIsVisible(entry.isIntersecting),
+      { threshold: 0.02 }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!ready || !isVisible) return;
     let rafId = 0;
     const start = performance.now();
+    let lastTick = 0;
+
+    // Draw first frame right away
+    drawRef.current(canvasRef.current, hoverProgress.current ?? 0);
 
     const loop = (now: number) => {
-      if (interactive && hoverProgress.current !== null) {
-        draw(canvasRef.current, hoverProgress.current);
-      } else {
-        // Smooth ping-pong oscillation
-        const t = ((now - start) / speedMs) % 2;
-        const p = t <= 1 ? t : 2 - t;
-        draw(canvasRef.current, p);
+      if (document.hidden) {
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+
+      // Full-rate while pointer-scrubbing; throttled to ~18fps when gently idling
+      const minInterval = hoverProgress.current !== null ? 16 : 55;
+      if (now - lastTick >= minInterval) {
+        lastTick = now;
+        if (interactive && hoverProgress.current !== null) {
+          drawRef.current(canvasRef.current, hoverProgress.current);
+        } else {
+          const t = ((now - start) / speedMs) % 2;
+          const p = t <= 1 ? t : 2 - t;
+          drawRef.current(canvasRef.current, p);
+        }
       }
       rafId = requestAnimationFrame(loop);
     };
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [ready, draw, speedMs, interactive]);
+  }, [ready, isVisible, speedMs, interactive]);
 
   return (
     <div
+      ref={containerRef}
       onMouseEnter={interactive ? () => setIsHovered(true) : undefined}
       onMouseMove={
         interactive

@@ -5,10 +5,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import queue
 import sys
 import threading
-from typing import Optional
-from uuid import UUID
+from typing import Any, Optional
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,22 +20,32 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
+from agent.checkpointer import ensure_checkpointer_tables  # noqa: E402
+from agent.graph import run_level1_investigation  # noqa: E402
+from agent.models import ToolStepRecord  # noqa: E402
+from agent.refactor_graph import resume_hitl_thread, start_hitl_refactor  # noqa: E402
+from agent.router import classify_intent  # noqa: E402
+from agent.store import load_repo_chat_history, load_repo_chat_sessions, save_thread_chat_message  # noqa: E402
 from api.auth import authenticate_user, register_user  # noqa: E402
 from core.config import get_settings  # noqa: E402
 from core.mongo import check_mongo_health, close_mongo_client  # noqa: E402
 from core.postgres import check_postgres_health, close_pg_pool, get_pg_connection  # noqa: E402
+from evals.suite import load_latest_eval_report, run_repository_eval  # noqa: E402
+from hitl_sandbox.store import list_audit_logs, list_review_requests  # noqa: E402
 from ingestion.filter_engine import read_text_safe  # noqa: E402
 from ingestion.models import IngestionError, InvalidGitHubUrlError, RepoGuardrailError  # noqa: E402
 from ingestion.pipeline import PreparedIngestion, execute_ingestion_job, prepare_ingestion_job  # noqa: E402
 from ingestion.repository_store import create_indexing_job  # noqa: E402
 from parser_graph.graph_engine import detect_cycles, rank_hubs, reverse_bfs  # noqa: E402
 from parser_graph.store import load_graph_snapshot_from_mongo  # noqa: E402
+from retrieval.hybrid_search import _load_graph_from_supabase, hybrid_search_repository  # noqa: E402
 from scripts.migrate import apply_postgres_migrations  # noqa: E402
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     apply_postgres_migrations()
+    ensure_checkpointer_tables()
     yield
     close_pg_pool()
     close_mongo_client()
@@ -73,6 +84,63 @@ class ConnectRepoRequest(BaseModel):
     githubUrl: str = Field(..., min_length=5)
     branch: Optional[str] = None
     githubToken: Optional[str] = None
+
+
+class AskRepoRequest(BaseModel):
+    query: str = Field(..., min_length=2)
+    userId: Optional[str] = "web-user"
+    sessionId: Optional[str] = None
+    sessionTitle: Optional[str] = None
+
+
+class ReviewDecisionRequest(BaseModel):
+    userId: str = "reviewer"
+    userName: Optional[str] = None
+
+
+class ReviewRevisionRequest(BaseModel):
+    feedback: str = Field(..., min_length=2)
+    userId: str = "reviewer"
+    userName: Optional[str] = None
+
+
+class Level3AuthorizeRequest(BaseModel):
+    userId: str = "reviewer"
+    userName: Optional[str] = None
+    githubToken: Optional[str] = None
+
+
+class UnifiedReviewDecideRequest(BaseModel):
+    decision: str = Field(..., description="approve | revise | reject | authorize_pr")
+    userId: str = "reviewer"
+    userName: Optional[str] = None
+    feedback: Optional[str] = None
+    githubToken: Optional[str] = None
+
+
+def _enforce_level3_rbac(user_id: str) -> None:
+    """Deterministic RBAC guard: block 'Developer' accounts from Level 3 Git Push & PR."""
+    if not user_id:
+        raise HTTPException(status_code=403, detail="Authenticated Reviewer or Admin identity required.")
+    with get_pg_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT role FROM users WHERE id::text = %s OR email = %s LIMIT 1;",
+                (user_id, user_id),
+            )
+            row = cur.fetchone()
+    if row and str(row["role"]) not in {"Tech Lead / Reviewer", "Admin"}:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Role '{row['role']}' cannot authorize Level 3 Git Push & PR. "
+                "Requires 'Tech Lead / Reviewer' or 'Admin'."
+            ),
+        )
+
+
+_THREAD_STREAMS: dict[str, queue.Queue] = {}
+_THREAD_LOCK = threading.Lock()
 
 
 def _format_relative_time(dt: Optional[datetime]) -> str:
@@ -186,7 +254,10 @@ def _run_job_in_background(
 @app.get("/api/health")
 def health():
     pg = check_postgres_health()
-    mongo = check_mongo_health()
+    try:
+        mongo = check_mongo_health()
+    except Exception as exc:
+        mongo = {"status": "unavailable", "error": str(exc)[:200]}
     return {"status": "ok", "postgres": pg, "mongo": mongo}
 
 
@@ -367,6 +438,142 @@ async def api_stream_job(job_id: UUID):
     )
 
 
+@app.get("/api/repos/{repo_id}/threads")
+def api_list_repo_threads(repo_id: UUID, limit: int = 12):
+    return load_repo_chat_history(repo_id=repo_id, limit=limit)
+
+
+@app.get("/api/repos/{repo_id}/sessions")
+def api_list_repo_sessions(repo_id: UUID, limit: int = 40):
+    return load_repo_chat_sessions(repo_id=repo_id, limit=limit)
+
+
+@app.get("/api/reviews")
+def api_list_reviews(repo_id: Optional[UUID] = None):
+    return list_review_requests(repo_id=repo_id)
+
+
+@app.get("/api/reviews/pending")
+def api_list_pending_reviews(repo_id: Optional[UUID] = None):
+    return [
+        r
+        for r in list_review_requests(repo_id=repo_id)
+        if r.get("status") in {"awaiting_level2", "awaiting_level3"}
+    ]
+
+
+@app.post("/api/reviews/{thread_id}/decide")
+def api_decide_review(thread_id: str, payload: UnifiedReviewDecideRequest):
+    dec = payload.decision.strip().lower()
+    if dec not in {"approve", "revise", "reject", "authorize_pr"}:
+        raise HTTPException(
+            status_code=400,
+            detail="decision must be one of: approve, revise, reject, authorize_pr",
+        )
+    if dec == "authorize_pr":
+        _enforce_level3_rbac(payload.userId)
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision=dec,
+            user_id=payload.userId,
+            user_name=payload.userName,
+            feedback=payload.feedback,
+            github_token=payload.githubToken,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/approve-level2")
+def api_approve_level2(thread_id: str, payload: ReviewDecisionRequest):
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="approve",
+            user_id=payload.userId,
+            user_name=payload.userName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/request-revisions")
+def api_request_revisions(thread_id: str, payload: ReviewRevisionRequest):
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="revise",
+            user_id=payload.userId,
+            user_name=payload.userName,
+            feedback=payload.feedback,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/reject")
+def api_reject_review(thread_id: str, payload: ReviewDecisionRequest):
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="reject",
+            user_id=payload.userId,
+            user_name=payload.userName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/authorize-pr")
+def api_authorize_level3_pr(thread_id: str, payload: Level3AuthorizeRequest):
+    _enforce_level3_rbac(payload.userId)
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="authorize_pr",
+            user_id=payload.userId,
+            user_name=payload.userName,
+            github_token=payload.githubToken,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/audit-logs")
+def api_list_audit_logs(repo_id: Optional[UUID] = None, limit: int = 100):
+    return list_audit_logs(repo_id=repo_id, limit=max(1, min(limit, 500)))
+
+
+@app.get("/api/evals/latest")
+def api_get_latest_eval():
+    report = load_latest_eval_report()
+    if not report:
+        return {"status": "not_run", "report": None}
+    return {"status": "ready", "report": report}
+
+
+@app.post("/api/evals/run")
+def api_run_evals(repo_id: Optional[UUID] = None):
+    try:
+        report = run_repository_eval(repo_id=repo_id)
+        return {"status": "ready", "report": report}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.get("/api/repos/{repo_id}/files")
 def api_list_repo_files(repo_id: UUID, limit: int = 250):
     with get_pg_connection() as conn:
@@ -469,7 +676,12 @@ def api_list_repo_symbols(repo_id: UUID, limit: int = 250):
 
 
 @app.get("/api/repos/{repo_id}/graph")
-def api_get_repo_graph(repo_id: UUID, max_nodes: int = 40):
+def api_get_repo_graph(
+    repo_id: UUID,
+    max_nodes: int = 40,
+    module: Optional[str] = None,
+    cycles_only: bool = False,
+):
     with get_pg_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT head_commit_sha FROM repositories WHERE id = %s;", (repo_id,))
@@ -480,7 +692,12 @@ def api_get_repo_graph(repo_id: UUID, max_nodes: int = 40):
     if not commit_sha:
         return {"nodes": [], "edges": []}
 
-    graph = load_graph_snapshot_from_mongo(repo_id, commit_sha)
+    try:
+        graph = load_graph_snapshot_from_mongo(repo_id, commit_sha)
+    except Exception:
+        graph = None
+    if graph is None or graph.number_of_nodes() == 0:
+        graph = _load_graph_from_supabase(repo_id)
     if graph is None or graph.number_of_nodes() == 0:
         return {"nodes": [], "edges": []}
 
@@ -489,6 +706,15 @@ def api_get_repo_graph(repo_id: UUID, max_nodes: int = 40):
     hubs = rank_hubs(graph, top_k=max(10, min(max_nodes, 60)))
     top_hub_name = hubs[0]["qualified_name"] if hubs else None
 
+    def _matches_filters(node_id: str) -> bool:
+        attrs = graph.nodes[node_id]
+        fpath = attrs.get("file_path", "")
+        if cycles_only and node_id not in cycle_nodes:
+            return False
+        if module and module.lower() != "all" and _map_module_group(fpath) != module.lower():
+            return False
+        return True
+
     # Select top symbol hubs + connected callers/callees + file nodes, capped for crisp UI rendering
     selected_ids: list[str] = []
     seen: set[str] = set()
@@ -496,24 +722,29 @@ def api_get_repo_graph(repo_id: UUID, max_nodes: int = 40):
         if len(selected_ids) >= max_nodes:
             break
         qn = hub["qualified_name"]
-        if qn not in seen:
+        if qn not in seen and _matches_filters(qn):
             seen.add(qn)
             selected_ids.append(qn)
         for u, v, _data in list(graph.in_edges(qn, data=True))[:4] + list(graph.out_edges(qn, data=True))[:4]:
             for neighbor in (u, v):
                 if len(selected_ids) >= max_nodes:
                     break
-                if neighbor not in seen and graph.nodes[neighbor].get("symbol_type") != "module":
+                if (
+                    neighbor not in seen
+                    and graph.nodes[neighbor].get("symbol_type") != "module"
+                    and _matches_filters(neighbor)
+                ):
                     seen.add(neighbor)
                     selected_ids.append(neighbor)
 
-    # Fallback to module nodes if repository had only module-level imports
+    # Fallback to matching module nodes if filtered result was sparse
     if not selected_ids:
-        for node, attrs in graph.nodes(data=True):
+        for node, _attrs in graph.nodes(data=True):
             if len(selected_ids) >= max_nodes:
                 break
-            seen.add(node)
-            selected_ids.append(node)
+            if _matches_filters(node):
+                seen.add(node)
+                selected_ids.append(node)
 
     nodes_out = []
     for qn in selected_ids:
@@ -568,7 +799,12 @@ def api_get_repo_impact(repo_id: UUID, target: Optional[str] = None, depth: int 
         raise HTTPException(status_code=404, detail="Indexed repository snapshot not found.")
 
     commit_sha = repo_row["head_commit_sha"]
-    graph = load_graph_snapshot_from_mongo(repo_id, commit_sha)
+    try:
+        graph = load_graph_snapshot_from_mongo(repo_id, commit_sha)
+    except Exception:
+        graph = None
+    if graph is None or graph.number_of_nodes() == 0:
+        graph = _load_graph_from_supabase(repo_id)
     if graph is None or graph.number_of_nodes() == 0:
         return None
 
@@ -605,3 +841,315 @@ def api_get_repo_impact(repo_id: UUID, target: Optional[str] = None, depth: int 
             for h in hubs[:6]
         ],
     }
+
+
+@app.get("/api/repos/{repo_id}/search")
+def api_search_repo(repo_id: UUID, q: str, top_k: int = 6):
+    if not q.strip():
+        raise HTTPException(status_code=400, detail="Query parameter 'q' cannot be empty.")
+    try:
+        res = hybrid_search_repository(repo_id=repo_id, query=q, top_k=max(1, min(top_k, 20)))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return {
+        "repoId": str(res.repo_id),
+        "commitSha": res.commit_sha,
+        "query": res.query,
+        "hits": [
+            {
+                "relPath": h.rel_path,
+                "qualifiedName": h.qualified_name,
+                "symbolType": h.symbol_type,
+                "startLine": h.start_line,
+                "endLine": h.end_line,
+                "score": h.score,
+                "sources": h.sources,
+                "headerSummary": h.header_summary,
+                "preview": h.preview,
+                "graphNeighbors": [
+                    {
+                        "qualifiedName": nb.qualified_name,
+                        "filePath": nb.file_path,
+                        "relation": nb.relation,
+                        "edgeType": nb.edge_type,
+                        "callLine": nb.call_line,
+                    }
+                    for nb in h.graph_neighbors
+                ],
+            }
+            for h in res.hits
+        ],
+    }
+
+
+@app.post("/api/repos/{repo_id}/ask")
+def api_ask_repo(repo_id: UUID, payload: AskRepoRequest):
+    with get_pg_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT head_commit_sha FROM repositories WHERE id = %s;", (repo_id,))
+            row = cur.fetchone()
+    if not row or not row["head_commit_sha"]:
+        raise HTTPException(status_code=404, detail="Indexed repository commit not found.")
+
+    commit_sha = str(row["head_commit_sha"])
+    thread_id = f"thr-{uuid4().hex[:12]}"
+    event_q: queue.Queue = queue.Queue()
+    with _THREAD_LOCK:
+        _THREAD_STREAMS[thread_id] = event_q
+
+    def on_step(step: ToolStepRecord) -> None:
+        event_q.put(
+            {
+                "type": "step",
+                "step": {
+                    "id": step.id,
+                    "tool": step.tool,
+                    "input": step.input_summary,
+                    "summary": step.summary,
+                    "latencyMs": step.latency_ms,
+                },
+            }
+        )
+
+    def run_bg() -> None:
+        try:
+            intent = classify_intent(payload.query)
+            if intent == "Code Modification":
+                res = start_hitl_refactor(
+                    repo_id=repo_id,
+                    query=payload.query,
+                    user_id=payload.userId or "web-user",
+                    thread_id=thread_id,
+                    on_step=on_step,
+                )
+            else:
+                res = run_level1_investigation(
+                    repo_id=repo_id,
+                    query=payload.query,
+                    user_id=payload.userId or "web-user",
+                    thread_id=thread_id,
+                    commit_sha=commit_sha,
+                    on_step=on_step,
+                )
+            msg_payload = {
+                "id": res.thread_id,
+                "role": "assistant",
+                "permissionLevel": res.permission_level,
+                "content": res.answer,
+                "tokensUsed": res.tokens_used,
+                "latencyMs": res.latency_ms,
+                **(
+                    {"linkedReviewId": res.thread_id}
+                    if res.permission_level.startswith("Level 2")
+                    else {}
+                ),
+                "steps": [
+                    {
+                        "id": s.id,
+                        "tool": s.tool,
+                        "input": s.input_summary,
+                        "summary": s.summary,
+                        "latencyMs": s.latency_ms,
+                    }
+                    for s in res.steps
+                ],
+                "citations": [
+                    {
+                        "filePath": c.file_path,
+                        "startLine": c.start_line,
+                        "endLine": c.end_line,
+                        **({"symbol": c.symbol} if c.symbol else {}),
+                    }
+                    for c in res.citations
+                ],
+                "structuredReport": res.structured_report,
+            }
+            save_thread_chat_message(
+                thread_id=res.thread_id,
+                repo_id=repo_id,
+                user_id=payload.userId or "web-user",
+                query=payload.query,
+                message_payload=msg_payload,
+                session_id=payload.sessionId,
+                session_title=payload.sessionTitle,
+            )
+            event_q.put({"type": "done", "message": msg_payload})
+        except Exception as exc:
+            event_q.put({"type": "error", "detail": str(exc)})
+        finally:
+            event_q.put(None)
+
+    threading.Thread(target=run_bg, daemon=True).start()
+    return {"threadId": thread_id}
+
+
+@app.get("/api/threads/{thread_id}/stream")
+async def api_stream_thread(thread_id: str):
+    with _THREAD_LOCK:
+        event_q = _THREAD_STREAMS.get(thread_id)
+    if event_q is None:
+        raise HTTPException(status_code=404, detail="Investigation thread not found.")
+
+    async def event_generator():
+        try:
+            while True:
+                try:
+                    item = event_q.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.15)
+                    continue
+                if item is None:
+                    return
+                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+        finally:
+            with _THREAD_LOCK:
+                _THREAD_STREAMS.pop(thread_id, None)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/repos/{repo_id}/threads")
+def api_list_repo_threads(repo_id: UUID, limit: int = 12):
+    return load_repo_chat_history(repo_id=repo_id, limit=limit)
+
+
+@app.get("/api/repos/{repo_id}/sessions")
+def api_list_repo_sessions(repo_id: UUID, limit: int = 40):
+    return load_repo_chat_sessions(repo_id=repo_id, limit=limit)
+
+
+@app.get("/api/reviews")
+def api_list_reviews(repo_id: Optional[UUID] = None):
+    return list_review_requests(repo_id=repo_id)
+
+
+@app.get("/api/reviews/pending")
+def api_list_pending_reviews(repo_id: Optional[UUID] = None):
+    return [
+        r
+        for r in list_review_requests(repo_id=repo_id)
+        if r.get("status") in {"awaiting_level2", "awaiting_level3"}
+    ]
+
+
+@app.post("/api/reviews/{thread_id}/decide")
+def api_decide_review(thread_id: str, payload: UnifiedReviewDecideRequest):
+    dec = payload.decision.strip().lower()
+    if dec not in {"approve", "revise", "reject", "authorize_pr"}:
+        raise HTTPException(
+            status_code=400,
+            detail="decision must be one of: approve, revise, reject, authorize_pr",
+        )
+    if dec == "authorize_pr":
+        _enforce_level3_rbac(payload.userId)
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision=dec,
+            user_id=payload.userId,
+            user_name=payload.userName,
+            feedback=payload.feedback,
+            github_token=payload.githubToken,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/approve-level2")
+def api_approve_level2(thread_id: str, payload: ReviewDecisionRequest):
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="approve",
+            user_id=payload.userId,
+            user_name=payload.userName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/request-revisions")
+def api_request_revisions(thread_id: str, payload: ReviewRevisionRequest):
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="revise",
+            user_id=payload.userId,
+            user_name=payload.userName,
+            feedback=payload.feedback,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/reject")
+def api_reject_review(thread_id: str, payload: ReviewDecisionRequest):
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="reject",
+            user_id=payload.userId,
+            user_name=payload.userName,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/reviews/{thread_id}/authorize-pr")
+def api_authorize_level3_pr(thread_id: str, payload: Level3AuthorizeRequest):
+    _enforce_level3_rbac(payload.userId)
+    try:
+        return resume_hitl_thread(
+            thread_id=thread_id,
+            decision="authorize_pr",
+            user_id=payload.userId,
+            user_name=payload.userName,
+            github_token=payload.githubToken,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/audit-logs")
+def api_list_audit_logs(repo_id: Optional[UUID] = None, limit: int = 100):
+    return list_audit_logs(repo_id=repo_id, limit=max(1, min(limit, 500)))
+
+
+@app.get("/api/evals/latest")
+def api_get_latest_eval():
+    report = load_latest_eval_report()
+    if not report:
+        return {"status": "not_run", "report": None}
+    return {"status": "ready", "report": report}
+
+
+@app.post("/api/evals/run")
+def api_run_evals(repo_id: Optional[UUID] = None):
+    try:
+        report = run_repository_eval(repo_id=repo_id)
+        return {"status": "ready", "report": report}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc

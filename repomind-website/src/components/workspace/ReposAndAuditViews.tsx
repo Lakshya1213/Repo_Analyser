@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Code2,
@@ -62,6 +62,7 @@ export function RepositoriesConsoleView({
   const [stage, setStage] = useState<IndexingStage>('ready');
   const [pct, setPct] = useState(100);
   const [search, setSearch] = useState('');
+  const [symbolLimit, setSymbolLimit] = useState(120);
   const [moduleFilter, setModuleFilter] = useState<'all' | SourceFile['moduleGroup']>('all');
   const [astScene, setAstScene] = useState<'sculpture' | 'monolith'>('sculpture');
 
@@ -90,14 +91,25 @@ export function RepositoriesConsoleView({
     }
   }
 
-  const filteredFiles =
-    moduleFilter === 'all' ? files : files.filter((f) => f.moduleGroup === moduleFilter);
+  const filteredFiles = useMemo(
+    () => (moduleFilter === 'all' ? files : files.filter((f) => f.moduleGroup === moduleFilter)),
+    [files, moduleFilter]
+  );
 
-  const filteredSymbols = symbols.filter(
-    (s) =>
-      s.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.filePath.toLowerCase().includes(search.toLowerCase()) ||
-      s.signature.toLowerCase().includes(search.toLowerCase())
+  const filteredSymbols = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return symbols;
+    return symbols.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.filePath.toLowerCase().includes(q) ||
+        s.signature.toLowerCase().includes(q)
+    );
+  }, [symbols, search]);
+
+  const visibleSymbols = useMemo(
+    () => filteredSymbols.slice(0, symbolLimit),
+    [filteredSymbols, symbolLimit]
   );
 
   const activeRepo = selectedRepo || repos[0];
@@ -373,7 +385,7 @@ export function RepositoriesConsoleView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
-                  {filteredSymbols.map((sym) => (
+                  {visibleSymbols.map((sym) => (
                     <tr
                       key={sym.id}
                       onClick={() =>
@@ -405,6 +417,20 @@ export function RepositoriesConsoleView({
                   ))}
                 </tbody>
               </table>
+              {filteredSymbols.length > visibleSymbols.length && (
+                <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-3 text-xs text-slate-400">
+                  <span className="font-mono text-[11px]">
+                    Showing {visibleSymbols.length} of {filteredSymbols.length} symbols
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSymbolLimit((n) => n + 120)}
+                    className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3 py-1 font-mono text-[11px] text-cyan-300 transition hover:bg-cyan-500/20"
+                  >
+                    Show 120 more
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -531,6 +557,13 @@ export function AuditLogView({ logs }: { logs: AuditLogEntry[] }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
+                {filteredLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                      No Level 2 or Level 3 HITL decisions recorded yet.
+                    </td>
+                  </tr>
+                )}
                 {filteredLogs.map((log) => {
                   const isSelected = selectedLog?.id === log.id;
                   return (

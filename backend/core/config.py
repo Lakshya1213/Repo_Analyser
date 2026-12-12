@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     faiss_index_dir: Path = Field(
         default=Path("backend/data/faiss"), alias="FAISS_INDEX_DIR"
     )
+    model_cache_dir: Path = Field(
+        default=Path("backend/data/models"), alias="MODEL_CACHE_DIR"
+    )
+    embedding_model_name: str = Field(
+        default="BAAI/bge-small-en-v1.5", alias="EMBEDDING_MODEL_NAME"
+    )
 
     # Phase 1+ / Phase 4+ optional secrets
     github_token: Optional[SecretStr] = Field(default=None, alias="GITHUB_TOKEN")
@@ -82,6 +88,11 @@ class Settings(BaseSettings):
     def resolved_faiss_dir(self) -> Path:
         """Return absolute path for persisted FAISS indexes."""
         path = self.faiss_index_dir
+        return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+    def resolved_model_cache_dir(self) -> Path:
+        """Return absolute path for persistent offline embedding model cache."""
+        path = self.model_cache_dir
         return path if path.is_absolute() else (PROJECT_ROOT / path).resolve()
 
 

@@ -19,6 +19,7 @@ from ingestion.repository_store import (
     upsert_repository,
 )
 from parser_graph.pipeline import SUPPORTED_AST_LANGUAGES, parse_and_build_graph
+from retrieval.pipeline import build_retrieval_index
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,13 @@ def execute_ingestion_job(
 
         if any(f.language in SUPPORTED_AST_LANGUAGES for f in filtered_files):
             parse_and_build_graph(
+                repo_id=prepared.repo_id,
+                commit_sha=commit_sha,
+                job_id=prepared.job_id,
+            )
+
+        if filtered_files:
+            build_retrieval_index(
                 repo_id=prepared.repo_id,
                 commit_sha=commit_sha,
                 job_id=prepared.job_id,

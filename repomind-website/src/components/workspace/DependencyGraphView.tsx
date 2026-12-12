@@ -48,7 +48,6 @@ export default function DependencyGraphView({
   const defaultTarget = graphNodes.find((n) => n.isTarget)?.id || graphNodes[0]?.id || 'n-jwt';
   const [targetId, setTargetId] = useState(defaultTarget);
   const [direction, setDirection] = useState<'upstream' | 'downstream' | 'both'>('both');
-  const [depth, setDepth] = useState<1 | 2 | 3>(2);
   const [highlightCycles, setHighlightCycles] = useState(true);
   const [viewMode, setViewMode] = useState<'flow' | '3d'>('flow');
 
@@ -59,17 +58,21 @@ export default function DependencyGraphView({
   }, [graphNodes, targetId]);
 
   const visibleIds = useMemo(() => {
+    const MAX_VISIBLE_NODES = 60;
+    const DEFAULT_TRAVERSAL_DEPTH = 2;
     const visited = new Set<string>([targetId]);
     let frontier = [targetId];
 
-    for (let hop = 0; hop < depth; hop++) {
+    for (let step = 0; step < DEFAULT_TRAVERSAL_DEPTH && visited.size < MAX_VISIBLE_NODES; step++) {
       const next: string[] = [];
       for (const cur of frontier) {
         for (const e of graphEdges) {
+          if (visited.size >= MAX_VISIBLE_NODES) break;
           if ((direction === 'upstream' || direction === 'both') && e.target === cur && !visited.has(e.source)) {
             visited.add(e.source);
             next.push(e.source);
           }
+          if (visited.size >= MAX_VISIBLE_NODES) break;
           if ((direction === 'downstream' || direction === 'both') && e.source === cur && !visited.has(e.target)) {
             visited.add(e.target);
             next.push(e.target);
@@ -79,7 +82,7 @@ export default function DependencyGraphView({
       frontier = next;
     }
     return visited;
-  }, [targetId, direction, depth, graphEdges]);
+  }, [targetId, direction, graphEdges]);
 
   const rfNodes: Node[] = useMemo(
     () =>
@@ -134,14 +137,14 @@ export default function DependencyGraphView({
             source: e.source,
             target: e.target,
             label: e.edgeType,
-            animated: cycleActive || e.target === targetId,
+            animated: Boolean(cycleActive),
             markerEnd: { type: MarkerType.ArrowClosed, color },
             style: { stroke: color, strokeWidth: cycleActive ? 2.4 : 1.6 },
             labelStyle: { fill: '#cbd5e1', fontSize: 10, fontFamily: 'JetBrains Mono' },
             labelBgStyle: { fill: '#090c14', fillOpacity: 0.9 },
           };
         }),
-    [graphEdges, visibleIds, highlightCycles, targetId]
+    [graphEdges, visibleIds, highlightCycles]
   );
 
   const activeNode = graphNodes.find((n) => n.id === targetId);
@@ -179,23 +182,6 @@ export default function DependencyGraphView({
                 }`}
               >
                 {dir === 'upstream' ? 'Upstream Callers' : dir === 'downstream' ? 'Downstream' : 'Full Neighborhood'}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2 text-xs text-slate-300">
-            <span className="text-slate-400">Hops:</span>
-            {([1, 2, 3] as const).map((h) => (
-              <button
-                key={h}
-                onClick={() => setDepth(h)}
-                className={`h-6 w-6 rounded font-mono text-[11px] transition ${
-                  depth === h
-                    ? 'bg-cyan-500 text-slate-950 font-bold'
-                    : 'border border-white/10 bg-[#030508] text-slate-400 hover:text-white'
-                }`}
-              >
-                {h}
               </button>
             ))}
           </div>
@@ -247,14 +233,12 @@ export default function DependencyGraphView({
         <div className="relative lg:col-span-8 overflow-hidden rounded-xl border border-slate-800 bg-[#06070a]">
           {viewMode === 'flow' ? (
             <>
-              <div className="pointer-events-none absolute inset-0 opacity-[0.14]">
-                <Ambient3DCanvas
-                  sequence="nodes"
-                  speedMs={15000}
-                  interactive={false}
-                  className="h-full w-full"
-                />
-              </div>
+              <img
+                src="img/nodes.webp"
+                alt=""
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-[0.12]"
+              />
               <ReactFlow
                 nodes={rfNodes}
                 edges={rfEdges}

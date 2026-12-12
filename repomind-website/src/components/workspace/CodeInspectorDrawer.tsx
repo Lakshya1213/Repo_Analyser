@@ -1,17 +1,28 @@
+import { useEffect, useRef } from 'react';
 import { FileCode2, X } from 'lucide-react';
 import { Citation, SourceFile } from '../../types/repomind';
 
 interface CodeInspectorDrawerProps {
   citation: Citation | null;
   files: SourceFile[];
+  commitSha?: string;
   onClose: () => void;
 }
 
 export default function CodeInspectorDrawer({
   citation,
   files,
+  commitSha,
   onClose,
 }: CodeInspectorDrawerProps) {
+  const firstHighlightedRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (citation && firstHighlightedRef.current) {
+      firstHighlightedRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [citation]);
+
   if (!citation) return null;
 
   const file = files.find((f) => f.path === citation.filePath);
@@ -28,7 +39,8 @@ export default function CodeInspectorDrawer({
             </p>
             <p className="font-mono text-[10px] text-slate-400">
               Lines {citation.startLine}–{citation.endLine}
-              {citation.symbol ? ` · ${citation.symbol}()` : ''} · commit a4f9c21
+              {citation.symbol ? ` · ${citation.symbol}()` : ''}
+              {commitSha ? ` · commit ${commitSha}` : ''}
             </p>
           </div>
         </div>
@@ -49,6 +61,7 @@ export default function CodeInspectorDrawer({
           return (
             <div
               key={lineNum}
+              ref={lineNum === citation.startLine ? firstHighlightedRef : undefined}
               className={`flex rounded px-2 ${
                 highlighted
                   ? 'border-l-2 border-cyan-400 bg-cyan-500/15 text-cyan-50'

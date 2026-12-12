@@ -100,6 +100,14 @@ export interface ChatMessage {
   };
 }
 
+export interface ChatSession {
+  sessionId: string;
+  title: string;
+  updatedAt: string;
+  relativeTime: string;
+  messages: ChatMessage[];
+}
+
 export interface GraphNodeData {
   id: string;
   label: string;

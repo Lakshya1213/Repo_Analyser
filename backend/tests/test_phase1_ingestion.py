@@ -61,6 +61,22 @@ def test_preflight_metadata_non_main_branch_and_size_guardrail():
         with pytest.raises(RepoGuardrailError):
             fetch_repo_metadata(parsed)
 
+    # Verify rate-limit HTTP 403 falls back cleanly to git ls-remote for public repos
+    def rate_limited_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, headers={"X-RateLimit-Remaining": "0"})
+
+    rl_transport = httpx.MockTransport(rate_limited_handler)
+    fake_proc = type(
+        "FakeProc",
+        (),
+        {"returncode": 0, "stdout": "ref: refs/heads/develop\tHEAD\nabc123\tHEAD\n"},
+    )()
+    with patch("ingestion.github_client.httpx.Client", return_value=httpx.Client(transport=rl_transport)):
+        with patch("ingestion.github_client.subprocess.run", return_value=fake_proc):
+            fb = fetch_repo_metadata(parsed)
+    assert fb.default_branch == "develop"
+    assert fb.canonical_url == "https://github.com/org/legacy-repo"
+
 
 def test_filter_engine_gitignore_binary_oversized_and_non_utf8(tmp_path: Path):
     # Root + nested .gitignore
