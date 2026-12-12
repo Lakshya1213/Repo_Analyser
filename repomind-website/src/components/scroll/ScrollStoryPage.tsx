@@ -30,70 +30,77 @@ const CHAPTERS: ChapterDef[] = [
     seq: 'obsidian',
     kicker: 'AI-Powered GitHub Repository Intelligence',
     title: 'RepoMind',
-    accentWord: 'Intelligence',
-    subtitle: 'Not another chatbot. An autonomous software engineer anchored by AST, dependency graphs, and Human-in-the-Loop safety.',
+    accentWord: 'Workbench',
+    subtitle:
+      'Analyze any Python, JavaScript, or TypeScript GitHub repo using Tree-sitter ASTs, NetworkX graphs, hybrid RAG, and Human-in-the-Loop refactoring.',
     align: 'center',
-    badge: '7-Chapter Architecture Blueprint',
+    badge: 'Live Platform · Supabase + MongoDB Atlas + Groq',
   },
   {
     id: 'ch-ingest',
     seq: 'monolith',
-    kicker: 'Phase 01 · GitHub Integration',
+    kicker: 'Stage 01 · GitHub Ingestion & Diffing',
     title: 'Every commit,',
-    accentWord: 'mapped.',
-    subtitle: 'Shallow git clones, deterministic .gitignore filtering, and SHA-256 content hashing—zero rate-limit bottlenecks.',
+    accentWord: 'indexed.',
+    subtitle:
+      'Depth-1 shallow git clones with git ls-remote fallback, .gitignore and binary/symlink guardrails, plus incremental SHA-256 commit syncs.',
     align: 'left',
-    badge: 'OAuth / PAT · Incremental Diffs',
+    badge: 'Public HTTPS + PAT · Live SSE Sync',
   },
   {
     id: 'ch-ast',
     seq: 'sculpture',
-    kicker: 'Phase 02 · Repository Understanding',
+    kicker: 'Stage 02 · Multi-Language AST',
     title: 'Syntax parsed',
     accentWord: 'in two passes.',
-    subtitle: 'Tree-sitter extracts qualified symbols, exact line spans, and cross-file references without splitting functions in half.',
+    subtitle:
+      'Tree-sitter extracts functions, classes, methods, and exact line spans across Python, JS, JSX, TS, TSX, and CommonJS without breaking chunks.',
     align: 'right',
-    badge: 'Tree-sitter AST · Symbol Resolver',
+    badge: 'Python + JS/TS Tree-sitter · Symbol Inventory',
   },
   {
     id: 'ch-graph',
     seq: 'nodes',
-    kicker: 'Phase 02 · Dependency Graph',
+    kicker: 'Stage 03 · Dependency Explorer',
     title: 'Trace every',
     accentWord: 'blast radius.',
-    subtitle: 'NetworkX models IMPORTS, CALLS, and INHERITS—running Reverse BFS impact checks and Tarjan cycle detection.',
+    subtitle:
+      'NetworkX maps CALLS, IMPORTS, and INHERITS for upstream callers, downstream callees, shortest call paths, PageRank hubs, and Tarjan SCC cycles.',
     align: 'left',
-    badge: 'NetworkX · Reverse BFS · SCC',
+    badge: 'React Flow Explorer · Reverse BFS · Tarjan SCC',
   },
   {
     id: 'ch-rag',
     seq: 'particles',
-    kicker: 'Phase 03 · Code-Aware Hybrid RAG',
-    title: 'Dense vectors meet',
-    accentWord: 'exact recall.',
-    subtitle: 'BGE + FAISS semantic search fused with BM25 lexical matching and 1-hop graph expansion via Reciprocal Rank Fusion.',
+    kicker: 'Stage 04 · Code-Aware Hybrid RAG',
+    title: 'Semantic search,',
+    accentWord: 'zero drift.',
+    subtitle:
+      'Offline-cached BGE embeddings and FAISS semantic search fused with BM25 lexical matching and 1-hop graph expansion via Reciprocal Rank Fusion.',
     align: 'right',
-    badge: 'FAISS + BM25 · Recall@5 >= 85%',
+    badge: 'Offline BAAI/bge-small · FAISS + BM25 RRF',
   },
   {
     id: 'ch-agent',
     seq: 'core',
-    kicker: 'Phase 04 · LangGraph Agentic Engine',
-    title: 'Autonomous',
-    accentWord: 'investigation.',
-    subtitle: 'Seven deterministic read-only tools orchestrated inside a bounded loop—with every file and line citation verified against PostgreSQL.',
+    kicker: 'Stage 05 · Repository Chat & Guardrails',
+    title: 'Grounded',
+    accentWord: 'investigations.',
+    subtitle:
+      'Seven read-only LangGraph tools powered by Groq verify every file path and line range against PostgreSQL—with saved multi-turn conversation history.',
     align: 'left',
-    badge: 'Level 1 Autonomous · 100% Grounded',
+    badge: 'Level 1 Read-Only · 100% Verified Citations',
   },
   {
     id: 'ch-hitl',
     seq: 'rings',
-    kicker: 'Phase 05 · 3-Tier Human-in-the-Loop',
+    kicker: 'Stage 06 · Human Review Center & Audit Log',
     title: 'Zero blind',
     accentWord: 'mutations.',
-    subtitle: 'LangGraph interrupt() pauses every refactor for isolated git worktree pytest verification, diff review, and a separate Level 3 PR gate.',
+    subtitle:
+      'Refactoring pauses at LangGraph PostgresSaver interrupt() gates, runs AST and pytest checks in an isolated git worktree, and enforces RBAC Level 3 PR approval.',
     align: 'center',
-    badge: 'PostgresSaver · Level 2 & 3 Gates',
+    badge: 'Level 2 Diff Review · RBAC Level 3 PR Gate',
   },
 ];
 
@@ -445,11 +452,11 @@ export default function ScrollStoryPage({
                   Craft — 01
                 </p>
                 <h3 className="font-display text-3xl font-semibold tracking-tight text-white sm:text-5xl leading-[1.06]">
-                  Two-pass AST meets NetworkX.
+                  Two-pass AST across Python, JS &amp; TS.
                 </h3>
                 <p className="mt-5 max-w-[44ch] text-base leading-relaxed text-slate-400">
-                  Pass 1 maps classes, functions, and signatures with exact line spans; Pass 2 resolves cross-file
-                  imports and callers into a persisted multi-layer graph.
+                  Pass 1 indexes classes, functions, and methods with exact line spans; Pass 2 resolves cross-file
+                  imports and callers into an interactive React Flow + NetworkX graph with click-to-inspect code.
                 </p>
               </div>
             </div>
@@ -466,8 +473,8 @@ export default function ScrollStoryPage({
                   Controlled mutations via interrupt().
                 </h3>
                 <p className="mt-5 max-w-[44ch] text-base leading-relaxed text-slate-400">
-                  Code modifications run pytest and ruff inside an isolated git worktree first, pause on
-                  PostgresSaver checkpoints, and enforce an independent Level 3 PR authorization gate.
+                  Code modifications run AST syntax checks and pytest inside an isolated git worktree, pause on
+                  Supabase PostgresSaver checkpoints for revision loops, and enforce RBAC before Level 3 PR push.
                 </p>
               </div>
               <div data-reveal>
@@ -484,10 +491,10 @@ export default function ScrollStoryPage({
           <section className="mx-auto max-w-6xl px-[7vw] py-24">
             <div className="flex flex-wrap justify-center gap-14 text-center md:gap-20">
               {[
-                { num: '85%+', lbl: 'Retrieval Recall@5' },
-                { num: '9', lbl: 'PostgreSQL Core Tables' },
+                { num: '6+', lbl: 'AST Languages Supported' },
+                { num: '7', lbl: 'Read-Only Agent Tools' },
                 { num: '3', lbl: 'HITL Permission Tiers' },
-                { num: '100%', lbl: 'Verified Citations' },
+                { num: '100%', lbl: 'Verified Line Citations' },
               ].map((stat) => (
                 <div key={stat.lbl} data-reveal>
                   <div className="font-display text-4xl font-semibold tracking-tight text-indigo-400 sm:text-6xl">
@@ -509,13 +516,13 @@ export default function ScrollStoryPage({
               </p>
               <div className="divide-y divide-slate-800/80 border-y border-slate-800/80">
                 {[
-                  ['AST Code Parsing', 'Tree-sitter Two-Pass Python Parser (JS/TS/C++ extensible)'],
-                  ['Dependency Graph', 'NetworkX DiGraph (Reverse BFS, Shortest Path, Tarjan SCC, PageRank)'],
-                  ['Hybrid Retrieval', 'BGE Embeddings + FAISS + BM25 / pg_trgm fused via RRF'],
-                  ['Agent Framework', 'LangGraph + PostgresSaver Checkpointer (interrupt / Command resume)'],
-                  ['Relational Storage', 'PostgreSQL 16 (9-Table Schema with SHA-256 Incremental Indexing)'],
-                  ['Sandbox Verification', 'Isolated git worktree + no-network pytest / ruff runner'],
-                  ['Developer Workbench', 'FastAPI + SSE Streaming + React + React Flow'],
+                  ['AST Code Parsing', 'Tree-sitter Two-Pass Parser (Python, JS, JSX, TS, TSX & CommonJS)'],
+                  ['Dependency Graph', 'NetworkX MultiDiGraph (Reverse/Forward BFS, Shortest Path, Tarjan SCC, PageRank)'],
+                  ['Hybrid Retrieval', 'Offline BAAI/bge-small-en-v1.5 + FAISS + BM25 + 1-Hop Graph RRF'],
+                  ['Agent & Checkpoints', 'LangGraph + Groq (openai/gpt-oss-120b) + Supabase PostgresSaver'],
+                  ['Dual Database Store', 'Supabase PostgreSQL (AST, Sessions, HITL, Audit) + MongoDB Atlas'],
+                  ['Sandbox Verification', 'Isolated git worktree + AST Syntax / pytest / ruff Runner'],
+                  ['Developer Workbench', 'FastAPI SSE Streaming + React Flow + Review Center + Eval Metrics'],
                 ].map(([k, v]) => (
                   <div
                     key={k}
@@ -666,11 +673,11 @@ export default function ScrollStoryPage({
               </div>
               <div>
                 <h4 className="mb-3 font-mono text-[10px] uppercase tracking-[0.25em] text-slate-500">
-                  Roadmap
+                  Live Features
                 </h4>
-                <span className="mb-2 block text-xs text-slate-500">v1 · Core Engine</span>
-                <span className="mb-2 block text-xs text-slate-500">v2 · HITL &amp; Sandbox</span>
-                <span className="mb-2 block text-xs text-slate-500">v3 · Production Ops</span>
+                <span className="mb-2 block text-xs text-slate-400">Repository Chat &amp; History</span>
+                <span className="mb-2 block text-xs text-slate-400">Dependency Explorer &amp; AST</span>
+                <span className="mb-2 block text-xs text-slate-400">Human Review Center &amp; Audit</span>
               </div>
             </div>
             <p className="mt-12 text-center font-mono text-[10px] uppercase tracking-[0.24em] text-slate-600">
